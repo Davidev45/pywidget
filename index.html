@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyWidget</title>
+<script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+<link rel="stylesheet" href="vendor/cm/codemirror.css">
+<script src="vendor/cm/codemirror.js"></script>
+<script src="vendor/cm/python.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="card">
+  <header id="bar">
+    <div id="title">
+      <span class="lang">PY</span>
+      <span id="fname">main.py</span>
+    </div>
+    <div class="tools">
+      <button class="icon" id="stdinBtn" title="Input for input()">
+        <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>
+      </button>
+      <button class="icon" id="trim" title="Keep only the selected lines">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg>
+      </button>
+      <span id="status" class="pill"><i></i><b>ready</b></span>
+      <button id="run" title="Run (Ctrl+Enter)">
+        <svg viewBox="0 0 24 24"><path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.5-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/></svg>
+        <span>Run</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="stdinRow" hidden>
+    <label for="stdin">stdin <em>one line per input()</em></label>
+    <textarea id="stdin" spellcheck="false"></textarea>
+  </div>
+
+  <main id="main" class="closed">
+    <section id="codePane" class="pane"><textarea id="code"></textarea></section>
+    <div id="divider" title="Drag to resize"><span></span></div>
+    <section id="outPane" class="pane">
+      <div id="outHead">
+        <span class="label">Output</span>
+        <button class="icon sm" id="full" title="Full page / split"></button>
+        <button class="icon sm" id="close" title="Close output">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+      </div>
+      <pre id="out"></pre>
+    </section>
+  </main>
+
+  <footer id="props"></footer>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
