@@ -34,7 +34,7 @@ const UI = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
 
 // remembered export settings
 const exOpts = (() => {
-  const d = { gif: "sharp", png: "print", theme: "dark", speed: "normal" };
+  const d = { gif: "sharp", png: "print", theme: "dark", speed: "normal", show: "both" };
   try { return { ...d, ...(JSON.parse(localStorage.getItem("pywidget-export") || "{}")) }; } catch (e) { return d; }
 })();
 function saveExOpts() { try { localStorage.setItem("pywidget-export", JSON.stringify(exOpts)); } catch (e) { /* ignore */ } }
@@ -101,8 +101,10 @@ async function outputItems(rec, cols, paneW, K) {
 
 const itemH = (it) => (it.img ? it.h + 8 : EX.LH);
 
-async function buildScene(theme) {
+// mode: "both" | "code" | "output"; full = true -> no height limit (PNG shows every line)
+async function buildScene(theme, mode = "both", full = false) {
   const K = EX.themes[theme];
+  const showCode = mode !== "output", showOut = mode !== "code", both = showCode && showOut;
   const c = document.createElement("canvas").getContext("2d");
   c.font = `${EX.FONT}px ${MONO}`;
   const cw = c.measureText("M").width;
@@ -112,20 +114,27 @@ async function buildScene(theme) {
   const outMax = Math.max(20, ...lastRun.rec.filter((r) => r.s).map((r) => r.s).join("").split("\n").map((l) => l.length));
   const hasImg = lastRun.rec.some((r) => r.img);
   const needCode = 82 + codeMax * cw, needOut = Math.max(30 + outMax * cw, hasImg ? 400 : 0);
-  const W = Math.round(Math.min(1320, Math.max(760, EX.PAD * 2 + 12 + needCode + needOut)));
-  const innerW = W - EX.PAD * 2 - 12;
-  let codeW = Math.round(innerW * needCode / (needCode + needOut));
-  codeW = Math.min(Math.max(codeW, innerW * 0.35), innerW * 0.75);
-  const outW = innerW - codeW;
-  const out = await outputItems(lastRun.rec, Math.max(10, Math.floor((outW - 24) / cw)), outW - 24, K);
-  const codeH = code.length * EX.LH + 24;
-  const outH = 34 + out.reduce((a, it) => a + itemH(it), 0) + 20;
-  const body = Math.min(EX.MAX_BODY, Math.max(160, codeH, outH));
-  return { K, W, cw, codeW, outW, code, out, body, H: EX.HEAD + body + EX.FOOT + EX.PAD };
+  const gap = both ? 12 : 0;
+  const need = EX.PAD * 2 + gap + (showCode ? needCode : 0) + (showOut ? needOut : 0);
+  const W = Math.round(Math.min(1320, Math.max(both ? 760 : 560, need)));
+  const innerW = W - EX.PAD * 2 - gap;
+  let codeW = 0, outW = 0;
+  if (both) {
+    codeW = Math.round(innerW * needCode / (needCode + needOut));
+    codeW = Math.min(Math.max(codeW, innerW * 0.35), innerW * 0.75);
+    outW = innerW - codeW;
+  } else if (showCode) codeW = innerW;
+  else outW = innerW;
+  const out = showOut ? await outputItems(lastRun.rec, Math.max(10, Math.floor((outW - 24) / cw)), outW - 24, K) : [];
+  const codeH = showCode ? code.length * EX.LH + 24 : 0;
+  const outH = showOut ? 34 + out.reduce((a, it) => a + itemH(it), 0) + 20 : 0;
+  const body = full ? Math.max(160, codeH, outH) : Math.min(EX.MAX_BODY, Math.max(160, codeH, outH));
+  return { K, W, cw, codeW, outW, code, out, body, showCode, showOut, full,
+           maxCode: Math.floor((body - 24) / EX.LH), H: EX.HEAD + body + EX.FOOT + EX.PAD };
 }
 
 // draw one frame: codeN = code lines shown, outN = output items shown, phase = "type" | "run" | "done"
-function drawFrame(ctx, sc, S, codeN, outN, phase) {
+function drawFrame(ctx, sc, S, codeN, outN, phase, scroll = 0) {
   const { PAD, HEAD, LH, FONT } = EX;
   const K = sc.K, W = sc.W;
   ctx.setTransform(S, 0, 0, S, 0, 0);
@@ -164,32 +173,40 @@ function drawFrame(ctx, sc, S, codeN, outN, phase) {
 
   // code pane
   const top = HEAD, cx = PAD;
+  if (sc.showCode) {
   rr(ctx, cx, top, sc.codeW, sc.body, 12); ctx.fillStyle = K.panel; ctx.fill(); ctx.strokeStyle = K.line; ctx.stroke();
   ctx.save(); rr(ctx, cx, top, sc.codeW, sc.body, 12); ctx.clip();
   ctx.font = `${FONT}px ${MONO}`;
-  const maxCode = Math.floor((sc.body - 24) / LH);
+  const maxCode = sc.maxCode;
   const shown = Math.min(codeN, sc.code.length);
-  for (let i = 0; i < Math.min(shown, maxCode); i++) {
-    const y = top + 12 + i * LH + LH / 2;
+  const last = Math.min(shown, scroll + maxCode);
+  const below = shown >= sc.code.length ? sc.code.length - (scroll + maxCode) : 0;   // finished lines hidden below
+  const rows = below > 0 ? maxCode - 1 : maxCode;
+  for (let i = scroll; i < Math.min(last, scroll + rows); i++) {
+    const y = top + 12 + (i - scroll) * LH + LH / 2;
     ctx.fillStyle = K.faint;
-    ctx.textAlign = "right"; ctx.fillText(String(i + 1), cx + 30, y); ctx.textAlign = "left";
-    let x = cx + 42;
+    ctx.textAlign = "right"; ctx.fillText(String(i + 1), cx + 34, y); ctx.textAlign = "left";
+    let x = cx + 46;
     for (const t of sc.code[i]) { ctx.fillStyle = t.c; ctx.fillText(t.s, x, y); x += t.s.length * sc.cw; }
   }
   const fade = ctx.createLinearGradient(cx + sc.codeW - 28, 0, cx + sc.codeW, 0);
   fade.addColorStop(0, K.panelT); fade.addColorStop(1, K.panel);
   ctx.fillStyle = fade; ctx.fillRect(cx + sc.codeW - 28, top, 28, sc.body);
-  if (sc.code.length > maxCode && shown >= maxCode) {
-    ctx.fillStyle = K.faint; ctx.fillText(`… ${sc.code.length - maxCode + 1} more lines`, cx + 42, top + 12 + (maxCode - 1) * LH + LH / 2);
+  if (below > 0) {
+    ctx.fillStyle = K.faint; ctx.font = `12px ${UI}`;
+    ctx.fillText(`… ${below + 1} more lines (full code in the PNG)`, cx + 46, top + 12 + (maxCode - 1) * LH + LH / 2);
+    ctx.font = `${FONT}px ${MONO}`;
   }
   if (phase === "type" && shown < sc.code.length) {
-    const y = top + 12 + Math.min(shown, maxCode - 1) * LH;
-    ctx.fillStyle = K.accent; ctx.fillRect(cx + 42, y + 3, 2, LH - 6);
+    const y = top + 12 + Math.min(shown - scroll, maxCode - 1) * LH;
+    ctx.fillStyle = K.accent; ctx.fillRect(cx + 46, y + 3, 2, LH - 6);
   }
   ctx.restore();
+  }
 
   // output pane
-  const ox = cx + sc.codeW + 12;
+  if (!sc.showOut) return;
+  const ox = sc.showCode ? cx + sc.codeW + 12 : cx;
   const og = ctx.createLinearGradient(0, top, 0, top + sc.body);
   og.addColorStop(0, K.panel2); og.addColorStop(1, K.panel);
   rr(ctx, ox, top, sc.outW, sc.body, 12); ctx.fillStyle = og; ctx.fill(); ctx.strokeStyle = K.line; ctx.stroke();
@@ -223,20 +240,29 @@ function drawFrame(ctx, sc, S, codeN, outN, phase) {
 }
 
 // timeline: final first (for PDF), then type code, press run, reveal output, hold
+// frame = [codeLinesShown, outputItemsShown, phase, delayMs, codeScroll]
+// long code scrolls while it types, so the GIF shows every line
 function timeline(sc, speed) {
-  const f = [], k = EX.speeds[speed] || 1;
-  const nc = sc.code.length, no = sc.out.length;
-  const steps = speed === "fast" ? 12 : 22;
-  f.push([nc, no, "done", 1600]);
-  f.push([0, 0, "type", 350 * k]);
-  const cs = Math.max(1, Math.ceil(nc / steps));
-  for (let i = cs; i < nc; i += cs) f.push([i, 0, "type", 110]);
-  f.push([nc, 0, "type", 500 * k]);
-  f.push([nc, 0, "run", 450 * k]);
-  const os = Math.max(1, Math.ceil(no / steps));
-  for (let i = os; i < no; i += os) f.push([nc, i, "run", 110]);
-  f.push([nc, no, "done", 3200]);
-  return f.map((x) => [x[0], x[1], x[2], Math.round(x[3])]);
+  const f = [], k = EX.speeds[speed] || 1, fast = speed === "fast";
+  const nc = sc.showCode ? sc.code.length : 0, no = sc.out.length;
+  const long = nc > sc.maxCode;
+  const bottom = Math.max(0, nc - sc.maxCode);
+  f.push([nc, no, "done", 1600, 0]);                       // frame 1: finished result (what PDFs show)
+  if (sc.showCode) {
+    f.push([0, 0, "type", 350 * k, 0]);
+    const steps = long ? Math.min(nc, fast ? 45 : 80) : (fast ? 12 : 22);
+    const cs = Math.max(1, Math.ceil(nc / steps));
+    const d = long ? (fast ? 70 : 95) : 110;
+    for (let i = cs; i < nc; i += cs) f.push([i, 0, "type", d, Math.max(0, i - sc.maxCode + 1)]);
+    f.push([nc, 0, "type", 500 * k, bottom]);
+  }
+  if (sc.showOut) {
+    f.push([nc, 0, "run", 450 * k, bottom]);
+    const os = Math.max(1, Math.ceil(no / (fast ? 12 : 22)));
+    for (let i = os; i < no; i += os) f.push([nc, i, "run", 110, bottom]);
+  }
+  f.push([nc, no, "done", 3200, bottom]);
+  return f.map((x) => [x[0], x[1], x[2], Math.round(x[3]), x[4]]);
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -248,10 +274,12 @@ async function gifLib() {
 
 // static PNG of the finished result
 async function renderPng(sc, scale) {
+  // browsers cap canvas size: shrink the scale for very long code instead of failing
+  const s = Math.min(scale, 32000 / sc.H, Math.sqrt(240e6 / (sc.W * sc.H)));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(sc.W * scale); canvas.height = Math.round(sc.H * scale);
-  drawFrame(canvas.getContext("2d"), sc, scale, sc.code.length, sc.out.length, "done");
-  return new Promise((ok) => canvas.toBlob((b) => ok({ blob: b, w: canvas.width, h: canvas.height }), "image/png"));
+  canvas.width = Math.round(sc.W * s); canvas.height = Math.round(sc.H * s);
+  drawFrame(canvas.getContext("2d"), sc, s, sc.code.length, sc.out.length, "done", 0);
+  return new Promise((ok) => canvas.toBlob((b) => ok({ blob: b, w: canvas.width, h: canvas.height, scale: s }), "image/png"));
 }
 
 // animated GIF: one shared palette, so every frame matches and encoding stays fast
@@ -262,12 +290,12 @@ async function renderGif(sc, scale, speed, onProgress) {
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   const frames = timeline(sc, speed);
-  drawFrame(ctx, sc, scale, frames[0][0], frames[0][1], frames[0][2]);
+  drawFrame(ctx, sc, scale, frames[0][0], frames[0][1], frames[0][2], 0);
   const palette = quantize(ctx.getImageData(0, 0, w, h).data, 256, { format: "rgb565" });
   const gif = GIFEncoder();
   for (let i = 0; i < frames.length; i++) {
-    const [cn, on, ph, delay] = frames[i];
-    drawFrame(ctx, sc, scale, cn, on, ph);
+    const [cn, on, ph, delay, scroll] = frames[i];
+    drawFrame(ctx, sc, scale, cn, on, ph, scroll);
     const idx = applyPalette(ctx.getImageData(0, 0, w, h).data, palette, "rgb565");
     gif.writeFrame(idx, w, h, i === 0 ? { palette, delay } : { delay });
     onProgress((i + 1) / frames.length);
@@ -321,6 +349,7 @@ function exportGif() {
         <button class="icon sm" id="exClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
       <div class="ex-img"><img id="exPreview" alt="Animated code and output"><div class="ex-bar"><i id="exProg"></i></div></div>
       <div class="ex-grid">
+        <label>Show</label>${seg("show", { both: "Code + output", code: "Code only", output: "Output only" }, exOpts.show)}
         <label>Theme</label>${seg("theme", { dark: "Dark", light: "Light" }, exOpts.theme)}
         <label>GIF quality</label>${seg("gif", { small: "Small 1×", standard: "Standard 1.5×", sharp: "Sharp 2×" }, exOpts.gif)}
         <label>PNG quality</label>${seg("png", { standard: "Screen 2×", print: "Print 3×", max: "Max 4×" }, exOpts.png)}
@@ -366,15 +395,17 @@ async function renderExport(ov, what) {
   const $e = (id) => ov.querySelector(id);
   const t0 = performance.now();
   await document.fonts.ready;
-  const sc = await buildScene(exOpts.theme);
+  const sc = await buildScene(exOpts.theme, exOpts.show, false);        // GIF: fixed size, scrolls
+  const scFull = await buildScene(exOpts.theme, exOpts.show, true);    // PNG: every line
   if (job !== exJob) return;
 
-  const png = await renderPng(sc, EX.pngScales[exOpts.png]);
+  const png = await renderPng(scFull, EX.pngScales[exOpts.png]);
   if (job !== exJob) return;
   const pngUrl = URL.createObjectURL(png.blob); exUrls.push(pngUrl);
   const pa = $e("#exPng");
   pa.href = pngUrl; pa.classList.remove("disabled");
   pa.textContent = `Download PNG · ${mb(png.blob.size)}`;
+  pa.title = `${png.w}×${png.h} px` + (png.scale < EX.pngScales[exOpts.png] - 0.01 ? " (scale reduced to fit browser limits)" : "");
   if (what === "png") return;
 
   const ga = $e("#exGif");
@@ -393,6 +424,8 @@ async function renderExport(ov, what) {
   ga.href = gifUrl; ga.classList.remove("disabled");
   exGifValid = true;
   ga.textContent = `Download GIF · ${mb(gif.blob.size)}`;
-  $e("#exInfo").textContent = `${gif.w}×${gif.h} · ${gif.secs.toFixed(1)} s loop · made in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  const longCode = sc.showCode && sc.code.length > sc.maxCode;
+  $e("#exInfo").textContent = `${gif.w}×${gif.h} · ${gif.secs.toFixed(1)} s loop · made in ${((performance.now() - t0) / 1000).toFixed(1)} s` +
+    (longCode ? ` · ${sc.code.length} lines: GIF scrolls, PNG shows all` : "");
   setStatus("GIF ready", "ok");
 }
