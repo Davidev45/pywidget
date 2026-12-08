@@ -113,7 +113,7 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 #out .err { color: var(--err); }
 #out .meta { color: var(--accent-2); }
 #out img.fig { display: block; max-width: 100%; margin: 8px 0; border-radius: 10px; background: #fff; }
-#out input.live { display: block; width: 100%; margin: 2px 0 4px; padding: 5px 8px; border-radius: 8px;
+#out input.live { display: inline-block; width: 50%; min-width: 120px; margin: 0 0 2px 2px; padding: 1px 8px; border-radius: 6px;
   background: rgba(124,140,255,.08); border: 1px solid rgba(124,140,255,.45); color: var(--accent-2);
   font: 12.5px var(--mono); outline: none; }
 #out input.live:focus { box-shadow: 0 0 0 3px rgba(124,140,255,.18); }

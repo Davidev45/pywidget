@@ -9,7 +9,45 @@ let py = null;
 let ready = null;
 let mplReady = false;
 let inputSeq = 0;
+let pre = [], idx = 0;          // pre-filled stdin lines for the current run
+let interactiveSW = false;      // service-worker relay available
+let pending = null;             // { id, resolve } while waiting for a typed answer
 const send = (m) => postMessage(m);
+
+// input(): pause Python with JSPI (run_sync) and wait for the answer typed in the output panel.
+// No helper needed; falls back to the service-worker relay / stdin box where JSPI is missing.
+const INPUT_SETUP = `
+import builtins, sys
+from pyodide.ffi import run_sync, can_run_sync
+from js import pwAsk
+_pw_orig_input = builtins.input
+def _pw_input(prompt=""):
+    if not can_run_sync():
+        return _pw_orig_input(prompt)
+    if prompt:
+        sys.stdout.write(str(prompt))
+        sys.stdout.flush()
+    r = run_sync(pwAsk())
+    if r is None:
+        raise EOFError("EOF when reading a line")
+    return r
+builtins.input = _pw_input
+`;
+function nextPre() {
+  if (idx < pre.length) {
+    const line = pre[idx++];
+    send({ t: "meta", s: line + "\n" });
+    return line;
+  }
+  return undefined;
+}
+self.pwAsk = () => {
+  const p = nextPre();
+  if (p !== undefined) return Promise.resolve(p);
+  const id = Date.now().toString(36) + "-" + (++inputSeq);
+  send({ t: "input", id, via: "msg" });
+  return new Promise((resolve) => { pending = { id, resolve }; });
+};
 
 // matplotlib: draw figures into the output panel instead of a popup window
 const MPL_SETUP = `
@@ -51,6 +89,14 @@ async function start() {
   const dec = new TextDecoder();
   py.setStdout({ write: (b) => { send({ t: "out", s: dec.decode(b) }); return b.length; } });
   py.setStderr({ write: (b) => { send({ t: "err", s: dec.decode(b) }); return b.length; } });
+  py.setStdin({
+    stdin: () => {
+      const p = nextPre();
+      if (p !== undefined) return p;
+      return interactiveSW ? askUser() : null;
+    }
+  });
+  await py.runPythonAsync(INPUT_SETUP);
 }
 
 async function prepare(code) {
@@ -71,7 +117,7 @@ async function prepare(code) {
 // ask the page for one line and wait for it (synchronous request held open by the service worker)
 function askUser() {
   const id = Date.now().toString(36) + "-" + (++inputSeq);
-  send({ t: "input", id });
+  send({ t: "input", id, via: "sw" });
   try {
     const x = new XMLHttpRequest();
     x.open("GET", INPUT_URL + "?id=" + id, false);
@@ -85,31 +131,27 @@ function askUser() {
 self.onmessage = async (e) => {
   const m = e.data;
 
+  if (m.t === "answer") {          // typed answer for a JSPI-paused input()
+    if (pending && pending.id === m.id) { const r = pending.resolve; pending = null; r(m.text); }
+    return;
+  }
+
   if (m.t === "warm") {            // start Python + preload imports before Run is pressed
     try { await prepare(m.code); send({ t: "warm" }); } catch (err) { /* reported on run */ }
     return;
   }
 
   const { code, input, interactive } = m;
+  pending = null;
   try {
     if (!py) send({ t: "status", s: "loading Python…" });
     else send({ t: "status", s: "preparing…" });
     if (!(await prepare(code))) send({ t: "err", s: "Could not download packages (are you offline?)\n" });
 
-    // stdin: pre-filled lines first, then ask the user live (or EOF if live input isn't available)
-    let idx = 0;
-    const pre = input.length === 1 && input[0] === "" ? [] : input;
-    py.setStdin({
-      stdin: () => {
-        if (idx < pre.length) {
-          const line = pre[idx++];
-          send({ t: "meta", s: line + "\n" });
-          return line;
-        }
-        if (!interactive) return null;
-        return askUser();
-      }
-    });
+    // stdin: pre-filled lines first, then ask live in the output panel
+    pre = input.length === 1 && input[0] === "" ? [] : input;
+    idx = 0;
+    interactiveSW = !!interactive;
 
     send({ t: "status", s: "running…" });
     const ns = py.globals.get("dict")();     // fresh namespace every run

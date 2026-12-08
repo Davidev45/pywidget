@@ -135,7 +135,7 @@ async function setupServiceWorker() {
 }
 
 function newWorker() {
-  worker = new Worker("worker.js?v=5");
+  worker = new Worker("worker.js?v=6");
   worker.onmessage = (e) => handler && handler(e.data);
   worker.onerror = (e) => handler && handler({ t: "fatal", s: e.message || "could not start" });
   return worker;
@@ -171,7 +171,7 @@ function stopRun() {
 }
 
 // inline text box in the output panel for input()
-function askInput(id, add) {
+function askInput(id, via, add) {
   const box = document.createElement("input");
   box.className = "live";
   box.spellcheck = false;
@@ -187,7 +187,8 @@ function askInput(id, add) {
     box.remove();
     add(text + "\n", "meta");
     setStatus("running…", "busy");
-    navigator.serviceWorker.controller.postMessage({ id, text });
+    if (via === "msg") worker.postMessage({ t: "answer", id, text });       // JSPI route
+    else navigator.serviceWorker.controller.postMessage({ id, text });   // service-worker route
   });
 }
 
@@ -205,7 +206,7 @@ function run() {
     else if (m.t === "out") add(m.s);
     else if (m.t === "err") add(m.s, "err");
     else if (m.t === "meta") add(m.s, "meta");
-    else if (m.t === "input") askInput(m.id, add);
+    else if (m.t === "input") askInput(m.id, m.via, add);
     else if (m.t === "img") {
       const img = document.createElement("img");
       img.className = "fig";
