@@ -383,7 +383,7 @@ function init() {
       Tab: (cm) => cm.replaceSelection("    ")
     }
   });
-  const linked = codeFromLink();          // opened from a "live link"
+  const linked = typeof codeFromLink === "function" ? codeFromLink() : null;   // opened from a "live link"
   if (linked) { st.code = linked; st.out = ""; }
   editor.setValue(st.code);
   editor.on("beforeChange", smartPaste);
@@ -414,5 +414,8 @@ function init() {
   setupServiceWorker().then((ok) => { liveInput = ok; }).catch(() => { liveInput = false; });
 }
 
-if (window.Office && Office.onReady) Office.onReady(init);
-else document.addEventListener("DOMContentLoaded", init);
+// start only when every script on the page has loaded AND Office is ready
+// (office.js can report "ready" instantly from cache, before export.js has loaded)
+const domReady = new Promise((r) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", r, { once: true }) : r()));
+const officeReady = window.Office && Office.onReady ? new Promise((r) => Office.onReady(r)) : Promise.resolve();
+Promise.all([domReady, officeReady]).then(init);
