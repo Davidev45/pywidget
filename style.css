@@ -63,6 +63,7 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 #run svg { width: 14px; height: 14px; fill: currentColor; stroke: none; }
 #run:hover { filter: brightness(1.08); }
 #run:active { transform: scale(.97); }
+#run.stop { background: linear-gradient(135deg, #ff9a8b, var(--err)); box-shadow: 0 6px 18px -6px rgba(255,107,125,.7); }
 #run:disabled { filter: grayscale(.4) brightness(.8); cursor: progress; }
 
 .pill { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 10px;

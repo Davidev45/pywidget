@@ -1,22 +1,5 @@
 // PyWidget - Excel content add-in: Python code + output, run locally via Pyodide.
 const KEY = "pywidget";
-const PYODIDE_URL = new URL("vendor/pyodide/", location.href).href;  // bundled core, works offline
-const PKG_CDN = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";      // extra packages (numpy, matplotlib…)
-
-// package list from the CDN with absolute URLs, so packages download from there.
-// offline -> falls back to the bundled list (plain Python still works)
-async function cdnLockURL() {
-  try {
-    const lock = await (await fetch(PKG_CDN + "pyodide-lock.json")).json();
-    for (const k in lock.packages) {
-      const f = lock.packages[k].file_name;
-      if (!/^https?:/.test(f)) lock.packages[k].file_name = PKG_CDN + f;
-    }
-    return URL.createObjectURL(new Blob([JSON.stringify(lock)], { type: "application/json" }));
-  } catch (e) {
-    return undefined;
-  }
-}
 const DEFAULT = {
   code: 'name = input("Name: ")\nprint(f"Hello, {name}!")\n\nfor i in range(1, 4):\n    print(i, i * i)\n',
   stdin: "World",
@@ -28,26 +11,7 @@ const DEFAULT = {
 
 let st = { ...DEFAULT };
 let editor = null;
-let py = null;        // pyodide instance
-let pyLoading = null;
 let saveTimer = null;
-let mplReady = false;
-
-// matplotlib: draw figures into the output panel instead of a popup window
-const MPL_SETUP = `
-import matplotlib
-matplotlib.use("agg")
-import matplotlib.pyplot as _pw_plt, io as _pw_io, base64 as _pw_b64
-from js import pwShowImage as _pw_img
-def _pw_flush(*args, **kwargs):
-    for n in _pw_plt.get_fignums():
-        f = _pw_plt.figure(n)
-        buf = _pw_io.BytesIO()
-        f.savefig(buf, format="png", dpi=110, bbox_inches="tight", facecolor="white")
-        _pw_img(_pw_b64.b64encode(buf.getvalue()).decode())
-    _pw_plt.close("all")
-_pw_plt.show = _pw_flush
-`;
 
 const $ = (id) => document.getElementById(id);
 
@@ -147,97 +111,71 @@ function setView(v) {
 }
 
 // ---------- python ----------
-function getPy() {
-  if (py) return Promise.resolve(py);
-  if (!pyLoading) {
-    setStatus("loading Python…", "busy");
-    pyLoading = new Promise((resolve, reject) => {
-      const s = document.createElement("script");
-      s.src = PYODIDE_URL + "pyodide.js";
-      s.onload = async () => {
-        const lockFileURL = await cdnLockURL();
-        const opts = { indexURL: PYODIDE_URL };
-        if (lockFileURL) opts.lockFileURL = lockFileURL;
-        loadPyodide(opts).then(resolve, reject);
-      };
-      s.onerror = () => reject(new Error("could not download Pyodide"));
-      document.head.appendChild(s);
-    }).then((p) => { py = p; return p; });
-  }
-  return pyLoading;
+let worker = null;
+let running = false;
+
+function newWorker() {
+  worker = new Worker("worker.js?v=4");
+  return worker;
 }
 
-window.pwShowImage = (b64) => {
-  const img = document.createElement("img");
-  img.className = "fig";
-  img.src = "data:image/png;base64," + b64;
-  $("out").appendChild(img);
-  $("out").scrollTop = $("out").scrollHeight;
-};
+function runBtn(isRunning) {
+  running = isRunning;
+  const b = $("run");
+  b.classList.toggle("stop", isRunning);
+  b.querySelector("span").textContent = isRunning ? "Stop" : "Run";
+  b.title = isRunning ? "Stop the program" : "Run (Ctrl+Enter)";
+}
 
-async function run() {
+function stopRun() {
+  if (worker) worker.terminate();     // kills infinite loops instantly
+  worker = null;                      // next run starts a fresh Python
+  appendOut("\n[stopped]\n", "err");
+  st.out = $("out").textContent;
+  st.ran = "stopped · " + new Date().toLocaleString("en-GB");
+  setStatus("stopped", "err");
+  runBtn(false);
   saveNow();
-  const btn = $("run");
-  btn.disabled = true;
-  let text = "";
-  const add = (t, cls) => { text += t; appendOut(t, cls); };
+}
+
+function run() {
+  if (running) return stopRun();
+  saveNow();
   $("out").textContent = "";
   if (st.view === "closed") setView("open");
+  runBtn(true);
 
-  try {
-    const p = await getPy();
-    const input = $("stdin").value.replace(/\r\n?/g, "\n").split("\n");
-    let idx = 0;
-    const dec = new TextDecoder();
-    p.setStdout({ write: (buf) => { add(dec.decode(buf)); return buf.length; } });   // unbuffered: prompts appear before input
-    p.setStderr({ write: (buf) => { add(dec.decode(buf), "err"); return buf.length; } });
-    p.setStdin({
-      stdin: () => {
-        if (idx >= input.length || (idx === input.length - 1 && input[idx] === "")) return null;
-        const line = input[idx++];
-        add(line + "\n", "meta");              // echo input so output reads like a terminal
-        return line;
-      }
-    });
-
-    // download any packages the code imports (numpy, matplotlib, pandas…), first time only
-    setStatus("loading packages…", "busy");
-    try {
-      await p.loadPackagesFromImports(st.code, { messageCallback: () => {} });
-    } catch (e) {
-      add("Could not download packages (are you offline?)\n", "err");
+  let text = "";
+  const add = (t, cls) => { text += t; appendOut(t, cls); };
+  const w = worker || newWorker();
+  w.onmessage = (e) => {
+    const m = e.data;
+    if (m.t === "status") setStatus(m.s, "busy");
+    else if (m.t === "out") add(m.s);
+    else if (m.t === "err") add(m.s, "err");
+    else if (m.t === "meta") add(m.s, "meta");
+    else if (m.t === "img") {
+      const img = document.createElement("img");
+      img.className = "fig";
+      img.src = "data:image/png;base64," + m.b64;
+      $("out").appendChild(img);
+      $("out").scrollTop = $("out").scrollHeight;
+      text += "[figure]\n";
+    } else if (m.t === "done") {
+      st.ran = `${m.ok ? "ok" : "error"} · ${m.ms} ms · ${new Date().toLocaleString("en-GB")}`;
+      setStatus(m.ok ? `done · ${m.ms} ms` : "error", m.ok ? "ok" : "err");
+      st.out = text;
+      runBtn(false);
+      saveNow();
     }
-    if (!mplReady && /\bmatplotlib\b/.test(st.code)) {
-      await p.runPythonAsync(MPL_SETUP);
-      mplReady = true;
-    }
-    setStatus("running…", "busy");
-
-    const ns = p.globals.get("dict")();       // fresh namespace every run
-    const t0 = performance.now();
-    let ok = true;
-    try {
-      await p.runPythonAsync(st.code, { globals: ns });
-    } catch (e) {
-      ok = false;
-      const msg = String(e.message || e);
-      // keep just the useful tail of the traceback
-      const i = msg.indexOf('File "<exec>"');
-      add(i >= 0 ? "Traceback:\n  " + msg.slice(i) : msg, "err");
-    } finally {
-      ns.destroy();
-    }
-    if (mplReady) await p.runPythonAsync("_pw_flush()");   // show figures even without plt.show()
-    const ms = Math.round(performance.now() - t0);
-    st.ran = `${ok ? "ok" : "error"} · ${ms} ms · ${new Date().toLocaleString("en-GB")}`;
-    setStatus(ok ? `done · ${ms} ms` : "error", ok ? "ok" : "err");
-  } catch (e) {
-    add("Could not start Python: " + (e.message || e), "err");
+  };
+  w.onerror = (e) => {
+    add("Worker error: " + (e.message || "could not start"), "err");
     setStatus("error", "err");
-  }
-  st.out = text;
-  btn.disabled = false;
-  saveNow();
+    worker = null;
+    runBtn(false);
+  };
+  w.postMessage({ code: st.code, input: $("stdin").value.replace(/\r\n?/g, "\n").split("\n") });
 }
 
 // ---------- trim ----------
