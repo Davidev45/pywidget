@@ -1,6 +1,22 @@
 // PyWidget - Excel content add-in: Python code + output, run locally via Pyodide.
 const KEY = "pywidget";
-const PYODIDE_URL = new URL("vendor/pyodide/", location.href).href;  // bundled, works offline
+const PYODIDE_URL = new URL("vendor/pyodide/", location.href).href;  // bundled core, works offline
+const PKG_CDN = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";      // extra packages (numpy, matplotlib…)
+
+// package list from the CDN with absolute URLs, so packages download from there.
+// offline -> falls back to the bundled list (plain Python still works)
+async function cdnLockURL() {
+  try {
+    const lock = await (await fetch(PKG_CDN + "pyodide-lock.json")).json();
+    for (const k in lock.packages) {
+      const f = lock.packages[k].file_name;
+      if (!/^https?:/.test(f)) lock.packages[k].file_name = PKG_CDN + f;
+    }
+    return URL.createObjectURL(new Blob([JSON.stringify(lock)], { type: "application/json" }));
+  } catch (e) {
+    return undefined;
+  }
+}
 const DEFAULT = {
   code: 'name = input("Name: ")\nprint(f"Hello, {name}!")\n\nfor i in range(1, 4):\n    print(i, i * i)\n',
   stdin: "World",
@@ -138,7 +154,12 @@ function getPy() {
     pyLoading = new Promise((resolve, reject) => {
       const s = document.createElement("script");
       s.src = PYODIDE_URL + "pyodide.js";
-      s.onload = () => loadPyodide({ indexURL: PYODIDE_URL }).then(resolve, reject);
+      s.onload = async () => {
+        const lockFileURL = await cdnLockURL();
+        const opts = { indexURL: PYODIDE_URL };
+        if (lockFileURL) opts.lockFileURL = lockFileURL;
+        loadPyodide(opts).then(resolve, reject);
+      };
       s.onerror = () => reject(new Error("could not download Pyodide"));
       document.head.appendChild(s);
     }).then((p) => { py = p; return p; });
