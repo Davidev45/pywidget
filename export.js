@@ -232,7 +232,10 @@ async function exportGif() {
   if (!lastRun || lastRun.code !== st.code) { setStatus("press Run first", "err"); return; }
   setStatus("exporting 0%", "busy");
   await document.fonts.ready;
-  const { GIFEncoder, quantize, applyPalette } = await import("./vendor/gifenc.esm.js");
+  let lib;
+  try { lib = await import("./vendor/gifenc.esm.js"); }
+  catch (e) { lib = await import("./gifenc.esm.js"); }      // also accept it in the main folder
+  const { GIFEncoder, quantize, applyPalette } = lib;
   const sc = await buildScene();
   const w = sc.W * EX.S, h = Math.round(sc.H * EX.S);
   const canvas = document.createElement("canvas");

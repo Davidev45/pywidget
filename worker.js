@@ -148,7 +148,8 @@ self.onmessage = async (e) => {
   }
 
   if (m.t === "warm") {            // start Python + preload imports before Run is pressed
-    try { await prepare(m.code); send({ t: "warm" }); } catch (err) { /* reported on run */ }
+    try { await prepare(m.code); send({ t: "warm" }); }
+    catch (err) { ready = null; send({ t: "err", s: "Could not start Python: " + (err.message || err) }); }
     return;
   }
 

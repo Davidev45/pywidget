@@ -1,7 +1,7 @@
 // PyWidget service worker:
 //  1) relays typed input() answers to the Python worker (which waits with a synchronous request)
 //  2) caches Python files so the widget starts fast after the first time
-const CACHE = "pywidget-v5";
+const CACHE = "pywidget-v9";
 const waiting = new Map();   // input id -> function that answers the waiting request
 const early = new Map();     // answers that arrived before the request did
 
@@ -39,12 +39,16 @@ self.addEventListener("fetch", (e) => {
                    (url.hostname === "cdn.jsdelivr.net" && url.pathname.startsWith("/pyodide/"));
   if (e.request.method === "GET" && isPyFile) {
     e.respondWith((async () => {
-      const cache = await caches.open(CACHE);
-      const hit = await cache.match(e.request);
-      if (hit) return hit;
-      const res = await fetch(e.request);
-      if (res.ok) cache.put(e.request, res.clone());
-      return res;
+      try {
+        const cache = await caches.open(CACHE);
+        const hit = await cache.match(e.request);
+        if (hit) return hit;
+        const res = await fetch(e.request);
+        if (res.ok) cache.put(e.request, res.clone()).catch(() => {});
+        return res;
+      } catch (err) {
+        return fetch(e.request);          // cache unavailable (e.g. embedded frame): go to the network
+      }
     })());
   }
 });
