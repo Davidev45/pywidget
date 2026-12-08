@@ -15,6 +15,23 @@ let editor = null;
 let py = null;        // pyodide instance
 let pyLoading = null;
 let saveTimer = null;
+let mplReady = false;
+
+// matplotlib: draw figures into the output panel instead of a popup window
+const MPL_SETUP = `
+import matplotlib
+matplotlib.use("agg")
+import matplotlib.pyplot as _pw_plt, io as _pw_io, base64 as _pw_b64
+from js import pwShowImage as _pw_img
+def _pw_flush(*args, **kwargs):
+    for n in _pw_plt.get_fignums():
+        f = _pw_plt.figure(n)
+        buf = _pw_io.BytesIO()
+        f.savefig(buf, format="png", dpi=110, bbox_inches="tight", facecolor="white")
+        _pw_img(_pw_b64.b64encode(buf.getvalue()).decode())
+    _pw_plt.close("all")
+_pw_plt.show = _pw_flush
+`;
 
 const $ = (id) => document.getElementById(id);
 
@@ -129,6 +146,14 @@ function getPy() {
   return pyLoading;
 }
 
+window.pwShowImage = (b64) => {
+  const img = document.createElement("img");
+  img.className = "fig";
+  img.src = "data:image/png;base64," + b64;
+  $("out").appendChild(img);
+  $("out").scrollTop = $("out").scrollHeight;
+};
+
 async function run() {
   saveNow();
   const btn = $("run");
@@ -140,7 +165,6 @@ async function run() {
 
   try {
     const p = await getPy();
-    setStatus("running…", "busy");
     const input = $("stdin").value.replace(/\r\n?/g, "\n").split("\n");
     let idx = 0;
     const dec = new TextDecoder();
@@ -154,6 +178,19 @@ async function run() {
         return line;
       }
     });
+
+    // download any packages the code imports (numpy, matplotlib, pandas…), first time only
+    setStatus("loading packages…", "busy");
+    try {
+      await p.loadPackagesFromImports(st.code, { messageCallback: () => {} });
+    } catch (e) {
+      add("Could not download packages (are you offline?)\n", "err");
+    }
+    if (!mplReady && /\bmatplotlib\b/.test(st.code)) {
+      await p.runPythonAsync(MPL_SETUP);
+      mplReady = true;
+    }
+    setStatus("running…", "busy");
 
     const ns = p.globals.get("dict")();       // fresh namespace every run
     const t0 = performance.now();
@@ -169,6 +206,7 @@ async function run() {
     } finally {
       ns.destroy();
     }
+    if (mplReady) await p.runPythonAsync("_pw_flush()");   // show figures even without plt.show()
     const ms = Math.round(performance.now() - t0);
     st.ran = `${ok ? "ok" : "error"} · ${ms} ms · ${new Date().toLocaleString("en-GB")}`;
     setStatus(ok ? `done · ${ms} ms` : "error", ok ? "ok" : "err");

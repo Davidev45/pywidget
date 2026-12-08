@@ -111,6 +111,7 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
   font: 12.5px/1.6 var(--mono); white-space: pre-wrap; color: var(--text); }
 #out .err { color: var(--err); }
 #out .meta { color: var(--accent-2); }
+#out img.fig { display: block; max-width: 100%; margin: 8px 0; border-radius: 10px; background: #fff; }
 #out .hint { color: var(--faint); font-family: var(--ui); }
 
 /* ---------- footer ---------- */
