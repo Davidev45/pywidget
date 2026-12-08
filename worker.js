@@ -12,7 +12,18 @@ let inputSeq = 0;
 let pre = [], idx = 0;          // pre-filled stdin lines for the current run
 let interactiveSW = false;      // service-worker relay available
 let pending = null;             // { id, resolve } while waiting for a typed answer
-const send = (m) => postMessage(m);
+// output is batched: at most ~20 messages a second, however fast Python prints
+let outBuf = "", outKind = "out", lastFlush = 0;
+function flush() {
+  if (outBuf) { postMessage({ t: outKind, s: outBuf }); outBuf = ""; }
+  lastFlush = performance.now();
+}
+function buffer(kind, s) {
+  if (kind !== outKind) { flush(); outKind = kind; }
+  outBuf += s;
+  if (outBuf.length > 65536 || performance.now() - lastFlush > 50) flush();
+}
+const send = (m) => { flush(); postMessage(m); };
 
 // input(): pause Python with JSPI (run_sync) and wait for the answer typed in the output panel.
 // No helper needed; falls back to the service-worker relay / stdin box where JSPI is missing.
@@ -87,8 +98,8 @@ async function start() {
   if (lockFileURL) opts.lockFileURL = lockFileURL;
   py = await loadPyodide(opts);
   const dec = new TextDecoder();
-  py.setStdout({ write: (b) => { send({ t: "out", s: dec.decode(b) }); return b.length; } });
-  py.setStderr({ write: (b) => { send({ t: "err", s: dec.decode(b) }); return b.length; } });
+  py.setStdout({ write: (b) => { buffer("out", dec.decode(b)); return b.length; } });
+  py.setStderr({ write: (b) => { buffer("err", dec.decode(b)); return b.length; } });
   py.setStdin({
     stdin: () => {
       const p = nextPre();
