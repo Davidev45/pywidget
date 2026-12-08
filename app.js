@@ -2,7 +2,7 @@
 const KEY = "pywidget";
 const DEFAULT = {
   code: 'name = input("Name: ")\nprint(f"Hello, {name}!")\n\nfor i in range(1, 4):\n    print(i, i * i)\n',
-  stdin: "World",
+  stdin: "",          // optional pre-filled answers; otherwise input() asks live
   split: 55,          // % of width for code when output is open
   view: "closed",     // closed = code only, open = code + output on right, full = output page
   out: "",            // last output (kept so it shows on reopen / in snapshot)
@@ -30,6 +30,7 @@ function loadState() {
     d = s ? s.get(KEY) : JSON.parse(localStorage.getItem(KEY) || "null");
   } catch (e) { d = null; }
   if (d && typeof d === "object") st = { ...DEFAULT, ...d };
+  if (st.stdin === "World") st.stdin = "";   // old default
 }
 
 // keep only the lines needed: strip trailing spaces + blank lines at start/end
@@ -113,10 +114,38 @@ function setView(v) {
 // ---------- python ----------
 let worker = null;
 let running = false;
+let liveInput = false;     // true when the service worker relay is active (typed input() answers)
+let handler = null;        // current message handler for the worker
+
+// ---------- service worker: live input() + caching ----------
+async function setupServiceWorker() {
+  try {
+    if (!("serviceWorker" in navigator)) return false;
+    await navigator.serviceWorker.register("sw.js?v=5", { scope: "./" });
+    if (!navigator.serviceWorker.controller) {
+      await new Promise((ok) => {
+        navigator.serviceWorker.addEventListener("controllerchange", ok, { once: true });
+        setTimeout(ok, 4000);
+      });
+    }
+    return !!navigator.serviceWorker.controller;
+  } catch (e) {
+    return false;             // blocked (e.g. some embedded frames): fall back to the stdin box
+  }
+}
 
 function newWorker() {
-  worker = new Worker("worker.js?v=4");
+  worker = new Worker("worker.js?v=5");
+  worker.onmessage = (e) => handler && handler(e.data);
+  worker.onerror = (e) => handler && handler({ t: "fatal", s: e.message || "could not start" });
   return worker;
+}
+
+// start Python in the background so Run is instant; also preloads the code's imports
+function warm() {
+  if (running) return;
+  const w = worker || newWorker();
+  w.postMessage({ t: "warm", code: tidy(editor.getValue()) });
 }
 
 function runBtn(isRunning) {
@@ -129,13 +158,37 @@ function runBtn(isRunning) {
 
 function stopRun() {
   if (worker) worker.terminate();     // kills infinite loops instantly
-  worker = null;                      // next run starts a fresh Python
+  worker = null;
+  handler = null;
+  document.querySelectorAll("#out .live").forEach((n) => n.remove());
   appendOut("\n[stopped]\n", "err");
   st.out = $("out").textContent;
   st.ran = "stopped · " + new Date().toLocaleString("en-GB");
   setStatus("stopped", "err");
   runBtn(false);
   saveNow();
+  setTimeout(warm, 300);              // get a fresh Python ready again
+}
+
+// inline text box in the output panel for input()
+function askInput(id, add) {
+  const box = document.createElement("input");
+  box.className = "live";
+  box.spellcheck = false;
+  box.autocomplete = "off";
+  box.placeholder = "type and press Enter";
+  $("out").appendChild(box);
+  $("out").scrollTop = $("out").scrollHeight;
+  setStatus("waiting for input", "busy");
+  box.focus();
+  box.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter") return;
+    const text = box.value;
+    box.remove();
+    add(text + "\n", "meta");
+    setStatus("running…", "busy");
+    navigator.serviceWorker.controller.postMessage({ id, text });
+  });
 }
 
 function run() {
@@ -147,13 +200,12 @@ function run() {
 
   let text = "";
   const add = (t, cls) => { text += t; appendOut(t, cls); };
-  const w = worker || newWorker();
-  w.onmessage = (e) => {
-    const m = e.data;
+  handler = (m) => {
     if (m.t === "status") setStatus(m.s, "busy");
     else if (m.t === "out") add(m.s);
     else if (m.t === "err") add(m.s, "err");
     else if (m.t === "meta") add(m.s, "meta");
+    else if (m.t === "input") askInput(m.id, add);
     else if (m.t === "img") {
       const img = document.createElement("img");
       img.className = "fig";
@@ -162,20 +214,27 @@ function run() {
       $("out").scrollTop = $("out").scrollHeight;
       text += "[figure]\n";
     } else if (m.t === "done") {
-      st.ran = `${m.ok ? "ok" : "error"} · ${m.ms} ms · ${new Date().toLocaleString("en-GB")}`;
-      setStatus(m.ok ? `done · ${m.ms} ms` : "error", m.ok ? "ok" : "err");
+      st.ran = `${m.ok ? "ok" : "error"} · ${new Date().toLocaleString("en-GB")}`;
+      setStatus(m.ok ? "done" : "error", m.ok ? "ok" : "err");
       st.out = text;
+      handler = null;
       runBtn(false);
       saveNow();
+    } else if (m.t === "fatal") {
+      add("Worker error: " + m.s, "err");
+      setStatus("error", "err");
+      worker = null;
+      handler = null;
+      runBtn(false);
     }
   };
-  w.onerror = (e) => {
-    add("Worker error: " + (e.message || "could not start"), "err");
-    setStatus("error", "err");
-    worker = null;
-    runBtn(false);
-  };
-  w.postMessage({ code: st.code, input: $("stdin").value.replace(/\r\n?/g, "\n").split("\n") });
+  const w = worker || newWorker();
+  w.postMessage({
+    t: "run",
+    code: st.code,
+    input: $("stdin").value.replace(/\r\n?/g, "\n").split("\n"),
+    interactive: liveInput && !!navigator.serviceWorker.controller
+  });
 }
 
 // ---------- trim ----------
@@ -249,7 +308,14 @@ function init() {
   setView(["closed", "open", "full"].includes(st.view) ? st.view : "closed");
   showProps();
   window.addEventListener("resize", () => editor.refresh());
-  setStatus(officeSettings() ? "ready" : "browser mode");
+  setStatus("starting Python…", "busy");
+  let warmTimer = null;
+  editor.on("change", () => { clearTimeout(warmTimer); warmTimer = setTimeout(warm, 1500); });  // preload new imports
+  setupServiceWorker().then((ok) => {
+    liveInput = ok;
+    handler = (m) => { if (m.t === "warm" && !running) setStatus("ready", "ok"); };
+    warm();
+  });
 }
 
 if (window.Office && Office.onReady) Office.onReady(init);

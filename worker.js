@@ -1,11 +1,14 @@
 // PyWidget worker: runs Python (Pyodide) off the main thread so Excel never freezes.
 const BASE = new URL("vendor/pyodide/", self.location.href).href;    // bundled core, works offline
 const PKG_CDN = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";     // extra packages (numpy, matplotlib…)
+const INPUT_URL = new URL("__pw_input__", self.location.href).href;  // answered by the service worker
 
 importScripts(BASE + "pyodide.js");
 
 let py = null;
+let ready = null;
 let mplReady = false;
+let inputSeq = 0;
 const send = (m) => postMessage(m);
 
 // matplotlib: draw figures into the output panel instead of a popup window
@@ -41,7 +44,6 @@ async function cdnLockURL() {
 }
 
 async function start() {
-  send({ t: "status", s: "loading Python…" });
   const opts = { indexURL: BASE };
   const lockFileURL = await cdnLockURL();
   if (lockFileURL) opts.lockFileURL = lockFileURL;
@@ -51,30 +53,61 @@ async function start() {
   py.setStderr({ write: (b) => { send({ t: "err", s: dec.decode(b) }); return b.length; } });
 }
 
-self.onmessage = async (e) => {
-  const { code, input } = e.data;
+async function prepare(code) {
+  if (!ready) ready = start();
+  await ready;
   try {
-    if (!py) await start();
+    await py.loadPackagesFromImports(code, { messageCallback: () => {} });
+  } catch (err) {
+    return false;
+  }
+  if (!mplReady && /\bmatplotlib\b/.test(code)) {
+    await py.runPythonAsync(MPL_SETUP);
+    mplReady = true;
+  }
+  return true;
+}
 
-    send({ t: "status", s: "loading packages…" });
-    try {
-      await py.loadPackagesFromImports(code, { messageCallback: () => {} });
-    } catch (err) {
-      send({ t: "err", s: "Could not download packages (are you offline?)\n" });
-    }
-    if (!mplReady && /\bmatplotlib\b/.test(code)) {
-      await py.runPythonAsync(MPL_SETUP);
-      mplReady = true;
-    }
+// ask the page for one line and wait for it (synchronous request held open by the service worker)
+function askUser() {
+  const id = Date.now().toString(36) + "-" + (++inputSeq);
+  send({ t: "input", id });
+  try {
+    const x = new XMLHttpRequest();
+    x.open("GET", INPUT_URL + "?id=" + id, false);
+    x.send();
+    return x.status === 200 ? x.responseText : null;
+  } catch (e) {
+    return null;
+  }
+}
 
-    // stdin: one line per input(), echoed so output reads like a terminal
+self.onmessage = async (e) => {
+  const m = e.data;
+
+  if (m.t === "warm") {            // start Python + preload imports before Run is pressed
+    try { await prepare(m.code); send({ t: "warm" }); } catch (err) { /* reported on run */ }
+    return;
+  }
+
+  const { code, input, interactive } = m;
+  try {
+    if (!py) send({ t: "status", s: "loading Python…" });
+    else send({ t: "status", s: "preparing…" });
+    if (!(await prepare(code))) send({ t: "err", s: "Could not download packages (are you offline?)\n" });
+
+    // stdin: pre-filled lines first, then ask the user live (or EOF if live input isn't available)
     let idx = 0;
+    const pre = input.length === 1 && input[0] === "" ? [] : input;
     py.setStdin({
       stdin: () => {
-        if (idx >= input.length || (idx === input.length - 1 && input[idx] === "")) return null;
-        const line = input[idx++];
-        send({ t: "meta", s: line + "\n" });
-        return line;
+        if (idx < pre.length) {
+          const line = pre[idx++];
+          send({ t: "meta", s: line + "\n" });
+          return line;
+        }
+        if (!interactive) return null;
+        return askUser();
       }
     });
 
