@@ -9,7 +9,7 @@ Run Python in your browser, then export your code and its output as a crisp **an
 
 **[▶ Try it now](https://davidev45.github.io/pywidget/)** · **[What is it?](https://davidev45.github.io/pywidget/about.html)** · **[Add to Excel](#use-it-inside-excel)**
 
-<img src="assets/demo-dark.gif" alt="PyWidget animation: code typing, Run pressed, real output appearing" width="860">
+<img src="demo-dark.gif" alt="PyWidget animation: code typing, Run pressed, real output appearing" width="860">
 
 </div>
 
@@ -31,16 +31,16 @@ then change one line and do it all again.
 
 **1. Paste your code and press Run.** Real Python 3.12 runs in your browser. `input()` works like a terminal: you type straight into the output panel.
 
-<img src="assets/widget-input.png" alt="Typing an answer to input() in the output panel" width="720">
+<img src="widget-input.png" alt="Typing an answer to input() in the output panel" width="720">
 
 **2. Export.** Choose dark or light theme, GIF quality (1× / 1.5× / 2×), PNG quality (2× / 3× / 4×) and animation speed.
 
-<img src="assets/export-panel.png" alt="Export panel with quality options" width="720">
+<img src="export-panel.png" alt="Export panel with quality options" width="720">
 
 **3. Insert it into Word** (Insert → Pictures). On screen it animates. In a PDF or printout it shows its **first frame**,
 which is the finished code and output, so your marker always sees the complete result.
 
-<img src="assets/demo-light.png" alt="Light theme export on white" width="720">
+<img src="demo-light.png" alt="Light theme export on white" width="720">
 
 ## Features
 
@@ -52,7 +52,7 @@ which is the finished code and output, so your marker always sees the complete r
 - 🔗 **Live links**: share a link with your code inside it.
 - 📋 **Smart paste**: code copied from PyCharm / VS Code gets its indentation fixed automatically.
 
-<img src="assets/demo-chart.gif" alt="Animated export with a matplotlib chart" width="720">
+<img src="demo-chart.gif" alt="Animated export with a matplotlib chart" width="720">
 
 ## Use it inside Excel
 
