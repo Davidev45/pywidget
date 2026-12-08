@@ -34,7 +34,7 @@ const UI = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
 
 // remembered export settings
 const exOpts = (() => {
-  const d = { gif: "sharp", png: "print", theme: "dark", speed: "normal", show: "both" };
+  const d = { format: "png", gif: "standard", png: "print", theme: "dark", speed: "normal", show: "both", style: "scroll", split: "off" };
   try { return { ...d, ...(JSON.parse(localStorage.getItem("pywidget-export") || "{}")) }; } catch (e) { return d; }
 })();
 function saveExOpts() { try { localStorage.setItem("pywidget-export", JSON.stringify(exOpts)); } catch (e) { /* ignore */ } }
@@ -153,6 +153,11 @@ function drawFrame(ctx, sc, S, codeN, outN, phase, scroll = 0) {
   ctx.fillText("PY", PAD + 8, 23.5);
   ctx.fillStyle = K.muted; ctx.font = `12px ${MONO}`;
   ctx.fillText("main.py", PAD + 38, 23.5);
+  if (sc.partLabel) {
+    const fw = ctx.measureText("main.py").width;
+    ctx.fillStyle = K.faint; ctx.font = `11.5px ${UI}`;
+    ctx.fillText(sc.partLabel, PAD + 46 + fw, 23.5);
+  }
 
   // status pill + run button
   const label = phase === "done" ? "done" : phase === "run" ? "running…" : "ready";
@@ -185,7 +190,7 @@ function drawFrame(ctx, sc, S, codeN, outN, phase, scroll = 0) {
   for (let i = scroll; i < Math.min(last, scroll + rows); i++) {
     const y = top + 12 + (i - scroll) * LH + LH / 2;
     ctx.fillStyle = K.faint;
-    ctx.textAlign = "right"; ctx.fillText(String(i + 1), cx + 34, y); ctx.textAlign = "left";
+    ctx.textAlign = "right"; ctx.fillText(String(i + 1 + (sc.codeStart || 0)), cx + 34, y); ctx.textAlign = "left";
     let x = cx + 46;
     for (const t of sc.code[i]) { ctx.fillStyle = t.c; ctx.fillText(t.s, x, y); x += t.s.length * sc.cw; }
   }
@@ -282,29 +287,214 @@ async function renderPng(sc, scale) {
   return new Promise((ok) => canvas.toBlob((b) => ok({ blob: b, w: canvas.width, h: canvas.height, scale: s }), "image/png"));
 }
 
-// animated GIF: one shared palette, so every frame matches and encoding stays fast
-async function renderGif(sc, scale, speed, onProgress) {
-  const { GIFEncoder, quantize, applyPalette } = await gifLib();
-  const w = Math.round(sc.W * scale), h = Math.round(sc.H * scale);
+// ---------- split a full picture into page-sized parts (cut between lines, never through text or charts) ----------
+function splitScene(full, mode) {
+  if (mode === "off") return [full];
+  const ratio = mode === "page" ? 1.42 : 0.68;                 // portrait page / half page, relative to width
+  const maxBody = Math.max(200, Math.round(full.W * ratio) - EX.HEAD - EX.FOOT - EX.PAD);
+  const rows = Math.max(4, Math.floor((maxBody - 24) / EX.LH));
+  const codePages = [];
+  for (let i = 0; i < full.code.length; i += rows) codePages.push([i, full.code.slice(i, i + rows)]);
+  const outPages = [];
+  let cur = [], h = 0;
+  const avail = maxBody - 53;
+  for (const it of full.out) {
+    const ih = itemH(it);
+    if (cur.length && h + ih > avail) { outPages.push(cur); cur = []; h = 0; }
+    cur.push(it); h += ih;
+  }
+  if (cur.length) outPages.push(cur);
+  const n = Math.max(full.showCode ? codePages.length : 0, full.showOut ? outPages.length : 0, 1);
+  if (n === 1) return [full];
+  const parts = [];
+  for (let k = 0; k < n; k++) {
+    const [start, code] = codePages[k] || [full.code.length, []];
+    const out = outPages[k] || [];
+    const codeH = full.showCode ? code.length * EX.LH + 24 : 0;
+    const outH = full.showOut ? 34 + out.reduce((a, it) => a + itemH(it), 0) + 20 : 0;
+    const body = Math.max(160, codeH, outH);
+    parts.push({ ...full, code, codeStart: start, out, body, maxCode: Math.floor((body - 24) / EX.LH),
+                 H: EX.HEAD + body + EX.FOOT + EX.PAD, partLabel: `part ${k + 1} of ${n}` });
+  }
+  return parts;
+}
+
+// minimal ZIP writer (stored, no compression: PNGs are already compressed)
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC[(c ^ u8[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+async function makeZip(files) {
+  const enc = new TextEncoder(), chunks = [], central = [];
+  let offset = 0;
+  const d = new Date();
+  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  for (const f of files) {
+    const data = new Uint8Array(await f.blob.arrayBuffer()), name = enc.encode(f.name), crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    [[0, 0x04034b50, 4], [4, 20, 2], [6, 0, 2], [8, 0, 2], [10, time, 2], [12, date, 2], [14, crc, 4],
+     [18, data.length, 4], [22, data.length, 4], [26, name.length, 2], [28, 0, 2]]
+      .forEach(([o, v, n]) => (n === 4 ? lh.setUint32(o, v, true) : lh.setUint16(o, v, true)));
+    chunks.push(lh.buffer, name, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    [[0, 0x02014b50, 4], [4, 20, 2], [6, 20, 2], [8, 0, 2], [10, 0, 2], [12, time, 2], [14, date, 2], [16, crc, 4],
+     [20, data.length, 4], [24, data.length, 4], [28, name.length, 2], [30, 0, 2], [32, 0, 2], [34, 0, 2], [36, 0, 2], [38, 0, 4], [42, offset, 4]]
+      .forEach(([o, v, n]) => (n === 4 ? ch.setUint32(o, v, true) : ch.setUint16(o, v, true)));
+    central.push(ch.buffer, name);
+    offset += 30 + name.length + data.length;
+  }
+  const csize = central.reduce((a, b) => a + b.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  [[0, 0x06054b50, 4], [8, files.length, 2], [10, files.length, 2], [12, csize, 4], [16, offset, 4]]
+    .forEach(([o, v, n]) => (n === 4 ? end.setUint32(o, v, true) : end.setUint16(o, v, true)));
+  return new Blob([...chunks, ...central, end.buffer], { type: "application/zip" });
+}
+
+// several parts stacked with gaps (for the preview)
+async function stackPreview(parts, scale) {
+  const gap = 18;
+  const W = Math.max(...parts.map((p) => p.W)), H = parts.reduce((a, p) => a + p.H, 0) + gap * (parts.length - 1);
+  const c = document.createElement("canvas");
+  c.width = Math.round(W * scale); c.height = Math.round(H * scale);
+  const x = c.getContext("2d");
+  let y = 0;
+  for (const p of parts) {
+    const pc = document.createElement("canvas");
+    pc.width = Math.round(p.W * scale); pc.height = Math.round(p.H * scale);
+    drawFrame(pc.getContext("2d"), p, scale, p.code.length, p.out.length, "done", 0);
+    x.drawImage(pc, 0, Math.round(y * scale));
+    y += p.H + gap;
+  }
+  return new Promise((ok) => c.toBlob((b) => ok({ blob: b }), "image/png"));
+}
+
+// ---------- GIF encoding: palette mapping runs in parallel background workers ----------
+let gifPool = null;
+function getPool() {
+  if (gifPool) return gifPool;
+  const n = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1));
+  const workers = [];
+  try { for (let i = 0; i < n; i++) workers.push(new Worker("gifworker.js?v=14")); } catch (e) { /* no workers: inline */ }
+  const waiting = new Map();
+  let seq = 0, rr = 0;
+  workers.forEach((w) => { w.onmessage = (e) => { const r = waiting.get(e.data.id); waiting.delete(e.data.id); e.data.err ? r.no(e.data.err) : r.ok(e.data.idx); }; });
+  gifPool = {
+    size: workers.length,
+    map(buf, palette) {
+      if (!workers.length) return Promise.reject(new Error("no workers"));
+      const id = ++seq;
+      return new Promise((ok, no) => {
+        waiting.set(id, { ok, no });
+        workers[rr++ % workers.length].postMessage({ id, buf, palette }, [buf]);
+      });
+    }
+  };
+  return gifPool;
+}
+
+// frames come from a generator of { draw(ctx), delay }; encodes with up to 2 frames per worker in flight
+async function encodeGif(w, h, frames, palette, onProgress) {
+  const { GIFEncoder, applyPalette } = await gifLib();
+  const pool = getPool();
   const canvas = document.createElement("canvas");
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-  const frames = timeline(sc, speed);
-  drawFrame(ctx, sc, scale, frames[0][0], frames[0][1], frames[0][2], 0);
-  const palette = quantize(ctx.getImageData(0, 0, w, h).data, 256, { format: "rgb565" });
   const gif = GIFEncoder();
+  const inflight = [];
+  const limit = Math.max(2, pool.size * 2);
+  let done = 0;
+  const T = 255;                                        // transparent index: pixel unchanged
+  const match = palette.slice(0, 255);                  // real colours only: pixels never map to T
+  let prev = null;
+  const flushOne = async () => {
+    const { p, delay, first } = inflight.shift();
+    const idx = await p;
+    if (first) {
+      gif.writeFrame(idx, w, h, { palette, delay, transparent: true, transparentIndex: T, dispose: 1 });
+    } else {
+      const out = new Uint8Array(idx.length);           // only pixels that changed are stored
+      for (let i = 0; i < idx.length; i++) out[i] = idx[i] === prev[i] ? T : idx[i];
+      gif.writeFrame(out, w, h, { delay, transparent: true, transparentIndex: T, dispose: 1 });
+    }
+    prev = idx;
+    onProgress(++done / frames.length);
+  };
   for (let i = 0; i < frames.length; i++) {
-    const [cn, on, ph, delay, scroll] = frames[i];
-    drawFrame(ctx, sc, scale, cn, on, ph, scroll);
-    const idx = applyPalette(ctx.getImageData(0, 0, w, h).data, palette, "rgb565");
-    gif.writeFrame(idx, w, h, i === 0 ? { palette, delay } : { delay });
-    onProgress((i + 1) / frames.length);
-    await tick();
+    frames[i].draw(ctx);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let p;
+    if (pool.size) {
+      const copy = data.slice();                       // kept in case a worker fails
+      p = pool.map(data.buffer, match).catch(() => applyPalette(copy, match, "rgb565"));
+    } else { p = Promise.resolve(applyPalette(data, match, "rgb565")); await tick(); }
+    inflight.push({ p, delay: frames[i].delay, first: i === 0 });
+    if (inflight.length >= limit) await flushOne();
   }
+  while (inflight.length) await flushOne();
   gif.finish();
-  return { blob: new Blob([gif.bytes()], { type: "image/gif" }), w, h, frames: frames.length,
-           secs: frames.reduce((a, f) => a + f[3], 0) / 1000 };
+  return new Blob([gif.bytes()], { type: "image/gif" });
 }
+
+// palette from a small copy of the whole picture, so colours further down (charts) are included
+async function paletteFor(canvas) {
+  const { quantize } = await gifLib();
+  const k = Math.min(1, 700 / canvas.width);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(canvas.width * k)); c.height = Math.max(1, Math.round(canvas.height * k));
+  const x = c.getContext("2d");
+  x.drawImage(canvas, 0, 0, c.width, c.height);
+  const pal = quantize(x.getImageData(0, 0, c.width, c.height).data, 255, { format: "rgb565" });
+  while (pal.length < 255) pal.push([0, 0, 0]);
+  pal.push([255, 0, 255]);                              // index 255 = "same as previous frame" (transparent)
+  return pal;
+}
+
+// "Scroll" style: the full picture glides past under a pinned header, top to bottom
+async function renderScrollGif(scFull, scView, scale, speed, onProgress) {
+  const full = document.createElement("canvas");
+  full.width = Math.round(scFull.W * scale); full.height = Math.round(scFull.H * scale);
+  drawFrame(full.getContext("2d"), scFull, scale, scFull.code.length, scFull.out.length, "done", 0);
+  const w = full.width;
+  const viewH = Math.min(full.height, Math.round(scView.H * scale));
+  const head = Math.round(EX.HEAD * scale);
+  const travel = full.height - viewH;
+  const frames = [];
+  const at = (off) => ({
+    draw(ctx) {
+      ctx.drawImage(full, 0, 0, w, head, 0, 0, w, head);                              // pinned header
+      ctx.drawImage(full, 0, head + off, w, viewH - head, 0, head, w, viewH - head);    // scrolling body
+    }
+  });
+  if (travel <= 2) {
+    frames.push({ ...at(0), delay: 4000 });
+  } else {
+    const pxPerSec = (speed === "fast" ? 340 : 190) * scale;
+    const fps = 10;
+    let n = Math.ceil(travel / (pxPerSec / fps));
+    n = Math.min(Math.max(n, 8), 140);                                   // keep the file a sane size
+    frames.push({ ...at(0), delay: 1500 });
+    for (let i = 1; i < n; i++) {
+      const t = i / n, e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;   // ease in/out
+      frames.push({ ...at(Math.round(travel * e)), delay: Math.round(1000 / fps) });
+    }
+    frames.push({ ...at(travel), delay: 2500 });
+  }
+  const palette = await paletteFor(full);
+  const blob = await encodeGif(w, viewH, frames, palette, onProgress);
+  return { blob, w, h: viewH, frames: frames.length, secs: frames.reduce((a, f) => a + f.delay, 0) / 1000 };
+}
+
+// "Typing" style: code types in (scrolling if long), Run is pressed, output appears
+async function renderTypingGif(sc, scale, speed, onProgress) {
+  const w = Math.round(sc.W * scale), h = Math.round(sc.H * scale);
+  const tl = timeline(sc, speed);
+  const frames = tl.map(([cn, on, ph, delay, scroll]) => ({ draw: (ctx) => drawFrame(ctx, sc, scale, cn, on, ph, scroll), delay }));
+  const pc = document.createElement("canvas"); pc.width = w; pc.height = h;
+  drawFrame(pc.getContext("2d"), sc, scale, sc.code.length, sc.out.length, "done", Math.max(0, sc.code.length - sc.maxCode));
+  const palette = await paletteFor(pc);
+  const blob = await encodeGif(w, h, frames, palette, onProgress);
+  return { blob, w, h, frames: frames.length, secs: frames.reduce((a, f) => a + f.delay, 0) / 1000 };
+}
+
 
 // ---------- live link (code in the address) ----------
 function codeLink() {
@@ -324,11 +514,11 @@ function codeFromLink() {
   } catch (e) { return null; }
 }
 
-// ---------- export panel ----------
+
+// ---------- export panel: choose everything, then press Download ----------
 const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
-let exUrls = [];
 let exJob = 0;
-let exGifValid = false;          // false while a GIF render is pending or was cancelled
+let previewUrl = null;
 
 function seg(name, opts, value) {
   return `<div class="ex-seg" data-name="${name}">` +
@@ -336,96 +526,191 @@ function seg(name, opts, value) {
     `</div>`;
 }
 
+const QUALITY = {
+  png: { standard: "Screen 2×", print: "Print 3×", max: "Max 4×" },
+  gif: { small: "Small 1×", standard: "Standard 1.5×", sharp: "Sharp 2×" }
+};
+
+// e.g. pywidget-code-output-dark-2026-12-08-1559.png (never the same name twice in a minute)
+let lastName = "", nameCount = 1;
+function fileName(ext) {
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  const what = { both: "code-output", code: "code", output: "output" }[exOpts.show];
+  const style = ext === "gif" ? "-" + exOpts.style : "";
+  const base = `pywidget-${what}-${exOpts.theme}${style}-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  nameCount = base === lastName ? nameCount + 1 : 1;
+  lastName = base;
+  return `${base}${nameCount > 1 ? "-" + nameCount : ""}.${ext}`;
+}
+
+function triggerDownload(url, name) {
+  const a = document.createElement("a");
+  a.href = url; a.download = name; a.style.display = "none";
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
 function exportGif() {
   if (running) return;
   if (!lastRun || lastRun.code !== st.code) { setStatus("press Run first", "err"); return; }
+  if (!["scroll", "typing"].includes(exOpts.style)) exOpts.style = "scroll";
+  if (!["png", "gif"].includes(exOpts.format)) exOpts.format = "png";
   let ov = document.getElementById("exportPanel");
   if (ov) ov.remove();
   ov = document.createElement("div");
   ov.id = "exportPanel";
   ov.innerHTML = `
     <div class="ex-box">
-      <div class="ex-head"><b>Export</b><span id="exInfo">rendering…</span>
+      <div class="ex-head"><b>Export</b><span id="exInfo"></span>
         <button class="icon sm" id="exClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="ex-img"><img id="exPreview" alt="Animated code and output"><div class="ex-bar"><i id="exProg"></i></div></div>
+      <div class="ex-label">Preview · full picture <span>scroll inside the box to check it's all there</span></div>
+      <div class="ex-img"><div class="ex-scroll"><img id="exPreview" alt="Preview of the export"></div><div class="ex-bar"><i id="exProg"></i></div></div>
       <div class="ex-grid">
+        <label>Format</label>${seg("format", { png: "PNG picture", gif: "GIF animation" }, exOpts.format)}
         <label>Show</label>${seg("show", { both: "Code + output", code: "Code only", output: "Output only" }, exOpts.show)}
         <label>Theme</label>${seg("theme", { dark: "Dark", light: "Light" }, exOpts.theme)}
-        <label>GIF quality</label>${seg("gif", { small: "Small 1×", standard: "Standard 1.5×", sharp: "Sharp 2×" }, exOpts.gif)}
-        <label>PNG quality</label>${seg("png", { standard: "Screen 2×", print: "Print 3×", max: "Max 4×" }, exOpts.png)}
-        <label>Animation</label>${seg("speed", { normal: "Normal", fast: "Fast" }, exOpts.speed)}
+        <label>Quality</label><div id="exQuality"></div>
+        <label class="pngonly">Split</label><div class="pngonly">${seg("split", { off: "Off: one picture", page: "Pages", half: "Half pages" }, exOpts.split)}</div>
+        <label class="gifonly">Animation</label><div class="gifonly">${seg("style", { scroll: "Scroll down", typing: "Typing" }, exOpts.style)}</div>
+        <label class="gifonly">Speed</label><div class="gifonly">${seg("speed", { normal: "Normal", fast: "Fast" }, exOpts.speed)}</div>
       </div>
       <div class="ex-actions">
-        <a class="ex-btn main disabled" id="exGif" download="main.gif">Download GIF</a>
-        <a class="ex-btn disabled" id="exPng" download="main.png">Download PNG</a>
+        <button class="ex-btn main" id="exDownload">Download</button>
         <button class="ex-btn" id="exCopy">Copy live link</button>
+        <span id="exDone" class="ex-done"></span>
       </div>
-      <p class="ex-tip"><b>Word:</b> Insert → Pictures → main.gif. To make it clickable, select it, press Ctrl+K and paste the live link.
-        In a PDF or printout the GIF shows its first frame: the finished code and output.</p>
+      <p class="ex-tip" id="exTip"></p>
     </div>`;
   document.getElementById("card").appendChild(ov);
-  exGifValid = false;
-  const close = () => { exJob++; ov.remove(); exUrls.forEach((u) => URL.revokeObjectURL(u)); exUrls = []; };
-  ov.querySelector("#exClose").onclick = close;
+  const $e = (q) => ov.querySelector(q);
+  const close = () => { exJob++; ov.remove(); };
+  $e("#exClose").onclick = close;
   ov.addEventListener("click", (e) => { if (e.target === ov) close(); });
-  ov.querySelectorAll(".ex-seg").forEach((g) => g.addEventListener("click", (e) => {
+
+  const bind = (root) => root.querySelectorAll(".ex-seg").forEach((g) => g.addEventListener("click", (e) => {
     const b = e.target.closest("button");
-    if (!b || b.classList.contains("on")) return;          // already selected: nothing to redo
+    if (!b || b.classList.contains("on")) return;
     g.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
-    exOpts[g.dataset.name] = b.dataset.v;
+    const name = g.dataset.name === "quality" ? exOpts.format : g.dataset.name;
+    exOpts[name] = b.dataset.v;
     saveExOpts();
-    renderExport(ov, g.dataset.name === "png" ? "png" : "all");
+    syncPanel(ov);
+    if (["show", "theme", "split", "format"].includes(name)) updatePreview(ov);   // these change what the picture looks like
   }));
-  ov.querySelector("#exCopy").onclick = async () => {
+  bind(ov.querySelector(".ex-grid"));
+  ov._bind = bind;
+  $e("#exDownload").onclick = () => doDownload(ov);
+  $e("#exCopy").onclick = async () => {
     const link = codeLink();
     try { await navigator.clipboard.writeText(link); }
     catch (e) {
       const t = document.createElement("textarea"); t.value = link; document.body.appendChild(t); t.select();
       document.execCommand("copy"); t.remove();
     }
-    ov.querySelector("#exCopy").textContent = "Link copied ✓";
-    setTimeout(() => { const b = ov.querySelector("#exCopy"); if (b) b.textContent = "Copy live link"; }, 2000);
+    $e("#exCopy").textContent = "Link copied ✓";
+    setTimeout(() => { const b = $e("#exCopy"); if (b) b.textContent = "Copy live link"; }, 2000);
   };
-  renderExport(ov, "all");
+  syncPanel(ov);
+  updatePreview(ov);
 }
 
-async function renderExport(ov, what) {
-  if (what === "png" && !exGifValid) what = "all";         // a cancelled GIF render must be redone
+// show the right quality choices and tips for the chosen format (no rendering, no download)
+function syncPanel(ov) {
+  const f = exOpts.format;
+  const q = ov.querySelector("#exQuality");
+  q.innerHTML = seg("quality", QUALITY[f], exOpts[f]);
+  ov._bind(q);
+  ov.querySelectorAll(".gifonly").forEach((n) => { n.hidden = f !== "gif"; });
+  ov.querySelectorAll(".pngonly").forEach((n) => { n.hidden = f !== "png"; });
+  ov.querySelector("#exDownload").textContent = f === "gif" ? "Download GIF" : "Download PNG";
+  ov.querySelector("#exDone").textContent = "";
+  ov.querySelector("#exTip").innerHTML = f === "gif"
+    ? `<b>GIF</b> animates in Word on screen (${exOpts.style === "scroll" ? "glides down through everything" : "types the code, then shows the output"}).
+       PDFs and printouts show only its first frame: for those, use PNG.`
+    : `<b>PNG</b> is one sharp picture of everything, however long. Best for PDFs and printing.
+       In Word: Insert → Pictures. Ctrl+K on the picture adds the live link.`;
+}
+
+// quick low-resolution preview of the full picture
+async function updatePreview(ov) {
+  await document.fonts.ready;
+  const sc = await buildScene(exOpts.theme, exOpts.show, true);
+  const parts = exOpts.format === "png" ? splitScene(sc, exOpts.split) : [sc];
+  const png = parts.length > 1 ? await stackPreview(parts, 1) : await renderPng(sc, 1);
+  if (!ov.isConnected) return;
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = URL.createObjectURL(png.blob);
+  ov.querySelector("#exPreview").src = previewUrl;
+  ov.querySelector(".ex-scroll").scrollTop = 0;
+  ov.querySelector(".ex-label").innerHTML = parts.length > 1
+    ? `Preview · ${parts.length} parts <span>each downloads as its own picture, together in one ZIP</span>`
+    : `Preview · full picture <span>scroll inside the box to check it's all there</span>`;
+  ov.querySelector("#exInfo").textContent = `${sc.code.length} code lines · ${sc.out.length} output lines` +
+    (parts.length > 1 ? ` · ${parts.length} parts` : "");
+}
+
+async function doDownload(ov) {
+  const $e = (q) => ov.querySelector(q);
+  const btn = $e("#exDownload");
+  if (btn.disabled) return;
   const job = ++exJob;
-  const $e = (id) => ov.querySelector(id);
+  const f = exOpts.format;
+  btn.disabled = true;
+  $e("#exDone").textContent = "";
   const t0 = performance.now();
   await document.fonts.ready;
-  const sc = await buildScene(exOpts.theme, exOpts.show, false);        // GIF: fixed size, scrolls
-  const scFull = await buildScene(exOpts.theme, exOpts.show, true);    // PNG: every line
-  if (job !== exJob) return;
-
-  const png = await renderPng(scFull, EX.pngScales[exOpts.png]);
-  if (job !== exJob) return;
-  const pngUrl = URL.createObjectURL(png.blob); exUrls.push(pngUrl);
-  const pa = $e("#exPng");
-  pa.href = pngUrl; pa.classList.remove("disabled");
-  pa.textContent = `Download PNG · ${mb(png.blob.size)}`;
-  pa.title = `${png.w}×${png.h} px` + (png.scale < EX.pngScales[exOpts.png] - 0.01 ? " (scale reduced to fit browser limits)" : "");
-  if (what === "png") return;
-
-  const ga = $e("#exGif");
-  exGifValid = false;
-  ga.classList.add("disabled"); ga.removeAttribute("href"); ga.textContent = "Rendering GIF…";
-  $e("#exPreview").src = pngUrl;
-  $e("#exInfo").textContent = "rendering…";
-  setStatus("exporting…", "busy");
-  const gif = await renderGif(sc, EX.gifScales[exOpts.gif], exOpts.speed, (p) => {
-    if (job === exJob) $e("#exProg").style.width = Math.round(p * 100) + "%";
-  });
-  if (job !== exJob) return;
-  const gifUrl = URL.createObjectURL(gif.blob); exUrls.push(gifUrl);
-  $e("#exPreview").src = gifUrl;
+  const view = await buildScene(exOpts.theme, exOpts.show, false);
+  const full = await buildScene(exOpts.theme, exOpts.show, true);
+  let blob, info, zipName = null;
+  try {
+    if (f === "png") {
+      btn.textContent = "Rendering PNG…";
+      const parts = splitScene(full, exOpts.split);
+      if (parts.length > 1) {
+        const base = fileName("png").replace(/\.png$/, "");
+        const files = [];
+        for (let k = 0; k < parts.length; k++) {
+          btn.textContent = `Rendering part ${k + 1} of ${parts.length}…`;
+          const png = await renderPng(parts[k], EX.pngScales[exOpts.png]);
+          files.push({ name: `${base}-part${k + 1}.png`, blob: png.blob });
+        }
+        blob = await makeZip(files);
+        zipName = base + ".zip";
+        info = `${parts.length} PNG parts in a ZIP`;
+      } else {
+        const png = await renderPng(full, EX.pngScales[exOpts.png]);
+        blob = png.blob;
+        info = `${png.w}×${png.h}` + (png.scale < EX.pngScales[exOpts.png] - 0.01 ? " (scale lowered to fit browser limits)" : "");
+      }
+    } else {
+      setStatus("creating GIF…", "busy");
+      const prog = (p) => {
+        if (job !== exJob) return;
+        $e("#exProg").style.width = Math.round(p * 100) + "%";
+        btn.textContent = `Creating GIF… ${Math.round(p * 100)}%`;
+      };
+      const scale = EX.gifScales[exOpts.gif];
+      const gif = exOpts.style === "typing"
+        ? await renderTypingGif(view, scale, exOpts.speed, prog)
+        : await renderScrollGif(full, view, scale, exOpts.speed, prog);
+      blob = gif.blob;
+      info = `${gif.w}×${gif.h}, ${gif.secs.toFixed(1)} s`;
+    }
+  } catch (e) {
+    btn.disabled = false; syncPanel(ov);
+    $e("#exDone").textContent = "Export failed: " + (e.message || e);
+    setStatus("export failed", "err");
+    return;
+  }
+  if (job !== exJob || !ov.isConnected) return;
+  const name = zipName || fileName(f);
+  const url = URL.createObjectURL(blob);
+  triggerDownload(url, name);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
   $e("#exProg").style.width = "0";
-  ga.href = gifUrl; ga.classList.remove("disabled");
-  exGifValid = true;
-  ga.textContent = `Download GIF · ${mb(gif.blob.size)}`;
-  const longCode = sc.showCode && sc.code.length > sc.maxCode;
-  $e("#exInfo").textContent = `${gif.w}×${gif.h} · ${gif.secs.toFixed(1)} s loop · made in ${((performance.now() - t0) / 1000).toFixed(1)} s` +
-    (longCode ? ` · ${sc.code.length} lines: GIF scrolls, PNG shows all` : "");
-  setStatus("GIF ready", "ok");
+  btn.disabled = false;
+  syncPanel(ov);
+  const done = $e("#exDone");
+  done.innerHTML = `✓ Saved <b></b> · ${mb(blob.size)} · ${info} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  done.querySelector("b").textContent = name;
+  setStatus(f === "gif" ? "GIF saved" : "PNG saved", "ok");
 }
