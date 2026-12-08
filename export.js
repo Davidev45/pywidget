@@ -293,8 +293,12 @@ async function renderPng(sc, scale) {
 // ---------- split a full picture into page-sized parts (cut between lines, never through text or charts) ----------
 function splitScene(full, mode) {
   if (mode === "off") return [full];
-  const ratio = mode === "page" ? 1.42 : 0.68;                 // portrait page / half page, relative to width
-  const maxBody = Math.max(200, Math.round(full.W * ratio) - EX.HEAD - EX.FOOT - EX.PAD);
+  let maxBody;
+  if (typeof mode === "number") maxBody = mode;                // explicit window height (GIF slides)
+  else {
+    const ratio = { page: 1.42, half: 0.68, slide: 0.5625 }[mode] || 1.42;   // portrait page / half page / 16:9 slide
+    maxBody = Math.max(200, Math.round(full.W * ratio) - EX.HEAD - EX.FOOT - EX.PAD);
+  }
   const rows = Math.max(4, Math.floor((maxBody - 24) / EX.LH));
   const codePages = [];
   for (let i = 0; i < full.code.length; i += rows) codePages.push([i, full.code.slice(i, i + rows)]);
@@ -318,6 +322,10 @@ function splitScene(full, mode) {
     const body = Math.max(160, codeH, outH);
     parts.push({ ...full, code, codeStart: start, out, body, maxCode: Math.floor((body - 24) / EX.LH),
                  H: EX.HEAD + body + EX.FOOT + EX.PAD, partLabel: `part ${k + 1} of ${n}` });
+  }
+  if (mode === "slide") {                                      // real slides: every one exactly 16:9
+    const H = Math.round(full.W * 0.5625), b2 = H - EX.HEAD - EX.FOOT - EX.PAD;
+    return parts.map((p) => ({ ...p, body: b2, maxCode: Math.floor((b2 - 24) / EX.LH), H }));
   }
   return parts;
 }
@@ -486,6 +494,26 @@ async function renderScrollGif(scFull, scView, scale, speed, onProgress) {
   return { blob, w, h: viewH, frames: frames.length, secs: frames.reduce((a, f) => a + f.delay, 0) / 1000 };
 }
 
+// "Slides" style: the full picture as page-sized slides, each held long enough to read
+async function renderSlidesGif(scFull, scView, scale, speed, onProgress) {
+  const rate = EX.speeds[speed] || 1;
+  let parts = splitScene(scFull, scView.body);
+  const body = Math.max(...parts.map((p) => p.body));        // same card size on every slide: no jumping
+  parts = parts.map((p) => ({ ...p, body, maxCode: Math.floor((body - 24) / EX.LH), H: EX.HEAD + body + EX.FOOT + EX.PAD }));
+  const w = Math.round(scFull.W * scale), h = Math.round(parts[0].H * scale);
+  const perSlide = (ms) => Math.max(600, Math.round(ms / rate));
+  const frames = parts.map((p, i) => ({
+    draw: (ctx) => drawFrame(ctx, p, scale, p.code.length, p.out.length, "done", 0),
+    delay: parts.length === 1 ? 4000 : perSlide(i === parts.length - 1 ? 5000 : 3500)
+  }));
+  const pc = document.createElement("canvas"); pc.width = w; pc.height = h;
+  const pctx = pc.getContext("2d");
+  frames[0].draw(pctx);
+  const palette = await paletteFor(pc);
+  const blob = await encodeGif(w, h, frames, palette, onProgress);
+  return { blob, w, h, frames: frames.length, secs: frames.reduce((a, f) => a + f.delay, 0) / 1000 };
+}
+
 // "Typing" style: code types in (scrolling if long), Run is pressed, output appears
 async function renderTypingGif(sc, scale, speed, onProgress) {
   const w = Math.round(sc.W * scale), h = Math.round(sc.H * scale);
@@ -560,7 +588,7 @@ function triggerDownload(url, name) {
 function exportGif() {
   if (running) return;
   if (!lastRun || lastRun.code !== st.code) { setStatus("press Run first", "err"); return; }
-  if (!["scroll", "typing"].includes(exOpts.style)) exOpts.style = "scroll";
+  if (!["scroll", "slides", "typing"].includes(exOpts.style)) exOpts.style = "scroll";
   if (!["png", "gif"].includes(exOpts.format)) exOpts.format = "png";
   let ov = document.getElementById("exportPanel");
   if (ov) ov.remove();
@@ -577,8 +605,8 @@ function exportGif() {
         <label>Show</label>${seg("show", { both: "Code + output", code: "Code only", output: "Output only" }, exOpts.show)}
         <label>Theme</label>${seg("theme", { dark: "Dark", light: "Light" }, exOpts.theme)}
         <label>Quality</label><div id="exQuality"></div>
-        <label class="pngonly">Split</label><div class="pngonly">${seg("split", { off: "Off: one picture", page: "Pages", half: "Half pages" }, exOpts.split)}</div>
-        <label class="gifonly">Animation</label><div class="gifonly">${seg("style", { scroll: "Scroll down", typing: "Typing" }, exOpts.style)}</div>
+        <label class="pngonly">Split</label><div class="pngonly">${seg("split", { off: "Off: one picture", page: "Pages", half: "Half pages", slide: "Slides 16:9" }, exOpts.split)}</div>
+        <label class="gifonly">Animation</label><div class="gifonly">${seg("style", { scroll: "Scroll down", slides: "Slides", typing: "Typing" }, exOpts.style)}</div>
         <label class="gifonly">Speed</label><div class="gifonly">${seg("speed", { slow: "0.5× Slow", normal: "1× Normal", fast: "1.5× Fast", vfast: "2× Very fast" }, exOpts.speed)}</div>
       </div>
       <div class="ex-actions">
@@ -633,7 +661,7 @@ function syncPanel(ov) {
   ov.querySelector("#exDownload").textContent = f === "gif" ? "Download GIF" : "Download PNG";
   ov.querySelector("#exDone").textContent = "";
   ov.querySelector("#exTip").innerHTML = f === "gif"
-    ? `<b>GIF</b> animates in Word on screen (${exOpts.style === "scroll" ? "glides down through everything" : "types the code, then shows the output"}).
+    ? `<b>GIF</b> animates in Word on screen (${{ scroll: "glides down through everything", slides: "shows one page at a time, like slides", typing: "types the code, then shows the output" }[exOpts.style]}).
        PDFs and printouts show only its first frame: for those, use PNG.`
     : `<b>PNG</b> is one sharp picture of everything, however long. Best for PDFs and printing.
        In Word: Insert → Pictures. Ctrl+K on the picture adds the live link.`;
@@ -698,8 +726,8 @@ async function doDownload(ov) {
         btn.textContent = `Creating GIF… ${Math.round(p * 100)}%`;
       };
       const scale = EX.gifScales[exOpts.gif];
-      const gif = exOpts.style === "typing"
-        ? await renderTypingGif(view, scale, exOpts.speed, prog)
+      const gif = exOpts.style === "typing" ? await renderTypingGif(view, scale, exOpts.speed, prog)
+        : exOpts.style === "slides" ? await renderSlidesGif(full, view, scale, exOpts.speed, prog)
         : await renderScrollGif(full, view, scale, exOpts.speed, prog);
       blob = gif.blob;
       info = `${gif.w}×${gif.h}, ${gif.secs.toFixed(1)} s`;
