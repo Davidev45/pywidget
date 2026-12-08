@@ -8,7 +8,7 @@
 <link rel="stylesheet" href="vendor/cm/codemirror.css">
 <script src="vendor/cm/codemirror.js"></script>
 <script src="vendor/cm/python.js"></script>
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <div id="card">
@@ -18,8 +18,8 @@
       <span id="fname">main.py</span>
     </div>
     <div class="tools">
-      <button class="icon" id="stdinBtn" title="Input for input()">
-        <svg viewBox="0 0 24 24"><path d="M4 17l6-5-6-5M12 19h8"/></svg>
+      <button class="icon" id="export" title="Export animated GIF (run first)">
+        <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
       </button>
       <button class="icon" id="trim" title="Keep only the selected lines">
         <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12"/></svg>
@@ -31,11 +31,6 @@
       </button>
     </div>
   </header>
-
-  <div id="stdinRow" hidden>
-    <label for="stdin">stdin <em>optional: pre-filled answers, one per line</em></label>
-    <textarea id="stdin" spellcheck="false"></textarea>
-  </div>
 
   <main id="main" class="closed">
     <section id="codePane" class="pane"><textarea id="code"></textarea></section>
@@ -54,6 +49,7 @@
 
   <footer id="props"></footer>
 </div>
-<script src="app.js?v=6"></script>
+<script src="app.js?v=8"></script>
+<script src="export.js?v=8"></script>
 </body>
 </html>

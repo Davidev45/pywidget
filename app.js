@@ -43,7 +43,6 @@ function tidy(code) {
 
 function saveNow() {
   st.code = tidy(editor.getValue());
-  st.stdin = $("stdin").value;
   const s = officeSettings();
   if (s) {
     s.set(KEY, st);
@@ -85,18 +84,74 @@ function showProps() {
   }
 }
 
+// ---------- output: batched + capped so floods of print() never freeze the widget ----------
+const OUT_MAX = 200000;      // characters kept on screen (older output is trimmed)
+const SAVE_MAX = 20000;      // characters saved in the workbook
+let outQueue = [];           // pending [text, cls] chunks
+let outFrame = 0;
+let outChars = 0;
+
 function renderOut(text) {
-  const out = $("out");
-  out.textContent = "";
+  outQueue = [];
+  outChars = 0;
+  $("out").textContent = "";
   appendOut(text);
 }
 
 function appendOut(text, cls) {
-  const span = document.createElement("span");
-  if (cls) span.className = cls;
-  span.textContent = text;
-  $("out").appendChild(span);
-  $("out").scrollTop = $("out").scrollHeight;
+  if (!text) return;
+  outQueue.push([text, cls || ""]);
+  if (!outFrame) outFrame = requestAnimationFrame(flushOut);
+}
+
+function flushOut() {
+  outFrame = 0;
+  const out = $("out");
+  const live = out.querySelector("input.live");      // keep the input box last
+  const frag = document.createDocumentFragment();
+  let cur = null, curCls = null;
+  for (const [t, c] of outQueue) {                    // merge chunks of the same style
+    if (cur && c === curCls) { cur.textContent += t; continue; }
+    cur = document.createElement("span");
+    if (c) cur.className = c;
+    cur.textContent = t;
+    curCls = c;
+    frag.appendChild(cur);
+  }
+  for (const [t] of outQueue) outChars += t.length;
+  outQueue = [];
+  if (live) out.insertBefore(frag, live); else out.appendChild(frag);
+
+  // trim the oldest output when it gets huge
+  if (outChars > OUT_MAX) {
+    let note = out.querySelector(".trimmed");
+    if (!note) {
+      note = document.createElement("span");
+      note.className = "trimmed hint";
+      note.textContent = "… earlier output trimmed …\n";
+      out.insertBefore(note, out.firstChild);
+    }
+    const target = OUT_MAX * 0.8;
+    while (outChars > target && note.nextSibling && note.nextSibling !== live) {
+      const n = note.nextSibling;
+      const len = (n.textContent || "").length;
+      if (n.nodeName !== "SPAN" || outChars - len >= target) {   // drop whole old chunks
+        outChars -= len;
+        n.remove();
+      } else {                                                    // or cut the start of a big one
+        const cut = n.textContent.indexOf("\n", outChars - target);
+        const from = cut < 0 ? outChars - target : cut + 1;
+        n.textContent = n.textContent.slice(from);
+        outChars -= from;
+        break;
+      }
+    }
+  }
+  out.scrollTop = out.scrollHeight;
+}
+
+function capSave(text) {
+  return text.length > SAVE_MAX ? "… (trimmed)\n" + text.slice(-SAVE_MAX) : text;
 }
 
 function setView(v) {
@@ -114,6 +169,7 @@ function setView(v) {
 // ---------- python ----------
 let worker = null;
 let running = false;
+let lastRun = null;        // { code, rec: [{s, cls} | {img}] } of the last finished run (for Export)
 let liveInput = false;     // true when the service worker relay is active (typed input() answers)
 let handler = null;        // current message handler for the worker
 
@@ -135,10 +191,11 @@ async function setupServiceWorker() {
 }
 
 function newWorker() {
-  worker = new Worker("worker.js?v=6");
-  worker.onmessage = (e) => handler && handler(e.data);
-  worker.onerror = (e) => handler && handler({ t: "fatal", s: e.message || "could not start" });
-  return worker;
+  const w = new Worker("worker.js?v=8");
+  w.onmessage = (e) => { if (w === worker && handler) handler(e.data); };   // stale workers are ignored
+  w.onerror = (e) => { if (w === worker && handler) handler({ t: "fatal", s: e.message || "could not start" }); };
+  worker = w;
+  return w;
 }
 
 // start Python in the background so Run is instant; also preloads the code's imports
@@ -161,8 +218,10 @@ function stopRun() {
   worker = null;
   handler = null;
   document.querySelectorAll("#out .live").forEach((n) => n.remove());
+  outQueue = [];
   appendOut("\n[stopped]\n", "err");
-  st.out = $("out").textContent;
+  flushOut();
+  st.out = capSave($("out").textContent);
   st.ran = "stopped · " + new Date().toLocaleString("en-GB");
   setStatus("stopped", "err");
   runBtn(false);
@@ -172,6 +231,7 @@ function stopRun() {
 
 // inline text box in the output panel for input()
 function askInput(id, via, add) {
+  flushOut();
   const box = document.createElement("input");
   box.className = "live";
   box.spellcheck = false;
@@ -195,12 +255,20 @@ function askInput(id, via, add) {
 function run() {
   if (running) return stopRun();
   saveNow();
-  $("out").textContent = "";
+  renderOut("");
   if (st.view === "closed") setView("open");
   runBtn(true);
+  setStatus("running…", "busy");
 
   let text = "";
-  const add = (t, cls) => { text += t; appendOut(t, cls); };
+  const rec = [];
+  let recLen = 0;
+  const add = (t, cls) => {
+    if (recLen < 60000) { rec.push({ s: t, cls: cls || "" }); recLen += t.length; }
+    text += t;
+    if (text.length > SAVE_MAX * 2) text = text.slice(-SAVE_MAX);
+    appendOut(t, cls);
+  };
   handler = (m) => {
     if (m.t === "status") setStatus(m.s, "busy");
     else if (m.t === "out") add(m.s);
@@ -208,16 +276,20 @@ function run() {
     else if (m.t === "meta") add(m.s, "meta");
     else if (m.t === "input") askInput(m.id, m.via, add);
     else if (m.t === "img") {
+      flushOut();
       const img = document.createElement("img");
       img.className = "fig";
       img.src = "data:image/png;base64," + m.b64;
       $("out").appendChild(img);
       $("out").scrollTop = $("out").scrollHeight;
       text += "[figure]\n";
+      rec.push({ img: m.b64 });
     } else if (m.t === "done") {
       st.ran = `${m.ok ? "ok" : "error"} · ${new Date().toLocaleString("en-GB")}`;
       setStatus(m.ok ? "done" : "error", m.ok ? "ok" : "err");
-      st.out = text;
+      flushOut();
+      st.out = capSave(text);
+      lastRun = { code: st.code, rec };
       handler = null;
       runBtn(false);
       saveNow();
@@ -233,7 +305,7 @@ function run() {
   w.postMessage({
     t: "run",
     code: st.code,
-    input: $("stdin").value.replace(/\r\n?/g, "\n").split("\n"),
+    input: [],
     interactive: liveInput && !!navigator.serviceWorker.controller
   });
 }
@@ -286,22 +358,16 @@ function init() {
       Tab: (cm) => cm.replaceSelection("    ")
     }
   });
+  const linked = codeFromLink();          // opened from a "live link"
+  if (linked) { st.code = linked; st.out = ""; }
   editor.setValue(st.code);
   editor.on("change", () => { showProps(); save(); });
 
-  $("stdin").value = st.stdin;
-  $("stdin").addEventListener("input", save);
-  $("stdinRow").hidden = true;          // code fills the widget; click "stdin" to show
   if (st.out) renderOut(st.out); else appendOut("Press Run to see the output.", "hint");
 
   $("run").onclick = run;
   $("trim").onclick = trimToSelection;
-  $("stdinBtn").onclick = () => {
-    const r = $("stdinRow");
-    r.hidden = !r.hidden;
-    $("stdinBtn").classList.toggle("on", !r.hidden);
-    editor.refresh();
-  };
+  $("export").onclick = () => { if (!running) exportGif(); };
   $("close").onclick = () => setView("closed");
   $("full").onclick = () => setView(st.view === "full" ? "open" : "full");
 
