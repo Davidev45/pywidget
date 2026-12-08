@@ -7,7 +7,7 @@ const EX = {
   MAX_BODY: 620,                   // max logical height of the panes
   gifScales: { small: 1, standard: 1.5, sharp: 2 },
   pngScales: { standard: 2, print: 3, max: 4 },
-  speeds: { normal: 1, fast: 0.55 },
+  speeds: { slow: 0.5, normal: 1, fast: 1.5, vfast: 2 },
   themes: {
     dark: {
       bg: "#0b0d12", card: "#12151c", cardLine: "rgba(255,255,255,0.12)", panel: "#171b24", panelT: "rgba(23,27,36,0)",
@@ -247,27 +247,30 @@ function drawFrame(ctx, sc, S, codeN, outN, phase, scroll = 0) {
 // timeline: final first (for PDF), then type code, press run, reveal output, hold
 // frame = [codeLinesShown, outputItemsShown, phase, delayMs, codeScroll]
 // long code scrolls while it types, so the GIF shows every line
+// frame = [codeLinesShown, outputItemsShown, phase, delayMs, codeScroll]
+// rate: 0.5 = half speed … 2 = double speed. Same frames at any speed; only the timing changes.
 function timeline(sc, speed) {
-  const f = [], k = EX.speeds[speed] || 1, fast = speed === "fast";
+  const rate = EX.speeds[speed] || 1, t = (ms) => ms / rate;
+  const f = [];
   const nc = sc.showCode ? sc.code.length : 0, no = sc.out.length;
   const long = nc > sc.maxCode;
   const bottom = Math.max(0, nc - sc.maxCode);
-  f.push([nc, no, "done", 1600, 0]);                       // frame 1: finished result (what PDFs show)
+  f.push([nc, no, "done", 1600, 0]);                       // frame 1: finished result (what PDFs show), fixed
   if (sc.showCode) {
-    f.push([0, 0, "type", 350 * k, 0]);
-    const steps = long ? Math.min(nc, fast ? 45 : 80) : (fast ? 12 : 22);
+    f.push([0, 0, "type", t(350), 0]);
+    const steps = long ? Math.min(nc, 80) : 22;
     const cs = Math.max(1, Math.ceil(nc / steps));
-    const d = long ? (fast ? 70 : 95) : 110;
-    for (let i = cs; i < nc; i += cs) f.push([i, 0, "type", d, Math.max(0, i - sc.maxCode + 1)]);
-    f.push([nc, 0, "type", 500 * k, bottom]);
+    const d = long ? 95 : 110;
+    for (let i = cs; i < nc; i += cs) f.push([i, 0, "type", t(d), Math.max(0, i - sc.maxCode + 1)]);
+    f.push([nc, 0, "type", t(500), bottom]);
   }
   if (sc.showOut) {
-    f.push([nc, 0, "run", 450 * k, bottom]);
-    const os = Math.max(1, Math.ceil(no / (fast ? 12 : 22)));
-    for (let i = os; i < no; i += os) f.push([nc, i, "run", 110, bottom]);
+    f.push([nc, 0, "run", t(450), bottom]);
+    const os = Math.max(1, Math.ceil(no / 22));
+    for (let i = os; i < no; i += os) f.push([nc, i, "run", t(110), bottom]);
   }
-  f.push([nc, no, "done", 3200, bottom]);
-  return f.map((x) => [x[0], x[1], x[2], Math.round(x[3]), x[4]]);
+  f.push([nc, no, "done", 3200, bottom]);                  // final hold, fixed
+  return f.map((x) => [x[0], x[1], x[2], Math.max(20, Math.round(x[3])), x[4]]);   // GIF minimum is 20 ms
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -467,14 +470,14 @@ async function renderScrollGif(scFull, scView, scale, speed, onProgress) {
   if (travel <= 2) {
     frames.push({ ...at(0), delay: 4000 });
   } else {
-    const pxPerSec = (speed === "fast" ? 340 : 190) * scale;
-    const fps = 10;
-    let n = Math.ceil(travel / (pxPerSec / fps));
-    n = Math.min(Math.max(n, 8), 140);                                   // keep the file a sane size
+    const pxPerSec = 190 * (EX.speeds[speed] || 1) * scale;
+    const secs = travel / pxPerSec;                                      // how long the scroll lasts
+    let n = Math.min(Math.max(Math.ceil(secs * 10), 8), 140);           // ~10 fps, capped to keep files small
+    const frameMs = Math.max(20, Math.round((secs * 1000) / n));         // slower = each frame held longer
     frames.push({ ...at(0), delay: 1500 });
     for (let i = 1; i < n; i++) {
       const t = i / n, e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;   // ease in/out
-      frames.push({ ...at(Math.round(travel * e)), delay: Math.round(1000 / fps) });
+      frames.push({ ...at(Math.round(travel * e)), delay: frameMs });
     }
     frames.push({ ...at(travel), delay: 2500 });
   }
@@ -543,6 +546,11 @@ function fileName(ext) {
   return `${base}${nameCount > 1 ? "-" + nameCount : ""}.${ext}`;
 }
 
+// inside Excel, add-in frames silently block downloads
+function inOffice() {
+  try { return !!(window.Office && Office.context && Office.context.host); } catch (e) { return false; }
+}
+
 function triggerDownload(url, name) {
   const a = document.createElement("a");
   a.href = url; a.download = name; a.style.display = "none";
@@ -571,13 +579,14 @@ function exportGif() {
         <label>Quality</label><div id="exQuality"></div>
         <label class="pngonly">Split</label><div class="pngonly">${seg("split", { off: "Off: one picture", page: "Pages", half: "Half pages" }, exOpts.split)}</div>
         <label class="gifonly">Animation</label><div class="gifonly">${seg("style", { scroll: "Scroll down", typing: "Typing" }, exOpts.style)}</div>
-        <label class="gifonly">Speed</label><div class="gifonly">${seg("speed", { normal: "Normal", fast: "Fast" }, exOpts.speed)}</div>
+        <label class="gifonly">Speed</label><div class="gifonly">${seg("speed", { slow: "0.5× Slow", normal: "1× Normal", fast: "1.5× Fast", vfast: "2× Very fast" }, exOpts.speed)}</div>
       </div>
       <div class="ex-actions">
         <button class="ex-btn main" id="exDownload">Download</button>
         <button class="ex-btn" id="exCopy">Copy live link</button>
         <span id="exDone" class="ex-done"></span>
       </div>
+      <div class="ex-result" id="exResult" hidden></div>
       <p class="ex-tip" id="exTip"></p>
     </div>`;
   document.getElementById("card").appendChild(ov);
@@ -705,12 +714,48 @@ async function doDownload(ov) {
   const name = zipName || fileName(f);
   const url = URL.createObjectURL(blob);
   triggerDownload(url, name);
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  if (inOffice()) showOfficeFallback(ov, blob, url, name, f, !!zipName);
+  else setTimeout(() => URL.revokeObjectURL(url), 60000);
   $e("#exProg").style.width = "0";
   btn.disabled = false;
   syncPanel(ov);
   const done = $e("#exDone");
   done.innerHTML = `✓ Saved <b></b> · ${mb(blob.size)} · ${info} · ${((performance.now() - t0) / 1000).toFixed(1)} s`;
   done.querySelector("b").textContent = name;
+  if (inOffice()) {
+    done.innerHTML = `✓ Made <b></b> · ${mb(blob.size)}. Excel may block the download: use the options below.`;
+    done.querySelector("b").textContent = name;
+  }
   setStatus(f === "gif" ? "GIF saved" : "PNG saved", "ok");
+}
+
+
+// Excel fallback: copy the picture, open the browser, or right-click → Save image as
+function showOfficeFallback(ov, blob, url, name, format, isZip) {
+  const box = ov.querySelector("#exResult");
+  box.hidden = false;
+  box.innerHTML = `
+    <p><b>In Excel, downloads are often blocked.</b> Pick one of these instead:</p>
+    <div class="ex-actions">
+      ${format === "png" && !isZip ? `<button class="ex-btn main" id="exCopyImg">Copy picture</button>` : ""}
+      <button class="ex-btn" id="exOpenBrowser">Open in browser to download</button>
+    </div>
+    ${isZip ? "" : `<p class="ex-tip">Or right-click the picture below → <b>Save image as…</b> / <b>Copy image</b>.</p>
+    <div class="ex-img"><div class="ex-scroll"><img alt="Your export" src="${url}"></div></div>`}
+    <p class="ex-tip">"Open in browser" loads this code in your normal browser. Press Run there (answer any inputs again), then Export → Download.</p>`;
+  const copy = box.querySelector("#exCopyImg");
+  if (copy) copy.onclick = async () => {
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      copy.textContent = "Copied ✓: paste it into Word";
+    } catch (e) {
+      copy.textContent = "Copy blocked: right-click the picture instead";
+    }
+  };
+  box.querySelector("#exOpenBrowser").onclick = () => {
+    const link = codeLink();
+    try { Office.context.ui.openBrowserWindow(link); }
+    catch (e) { window.open(link, "_blank", "noopener"); }
+  };
+  box.scrollIntoView({ block: "nearest" });
 }
