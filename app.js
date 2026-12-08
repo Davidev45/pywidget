@@ -177,7 +177,10 @@ let handler = null;        // current message handler for the worker
 async function setupServiceWorker() {
   try {
     if (!("serviceWorker" in navigator)) return false;
-    await navigator.serviceWorker.register("sw.js?v=5", { scope: "./" });
+    // never let the helper hold things up: give it 3 s, then carry on without it
+    const reg = navigator.serviceWorker.register("sw.js?v=9", { scope: "./" });
+    const ok = await Promise.race([reg.then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
+    if (!ok) return false;
     if (!navigator.serviceWorker.controller) {
       await new Promise((ok) => {
         navigator.serviceWorker.addEventListener("controllerchange", ok, { once: true });
@@ -191,7 +194,7 @@ async function setupServiceWorker() {
 }
 
 function newWorker() {
-  const w = new Worker("worker.js?v=8");
+  const w = new Worker("worker.js?v=9");
   w.onmessage = (e) => { if (w === worker && handler) handler(e.data); };   // stale workers are ignored
   w.onerror = (e) => { if (w === worker && handler) handler({ t: "fatal", s: e.message || "could not start" }); };
   worker = w;
@@ -310,6 +313,24 @@ function run() {
   });
 }
 
+// ---------- smart paste: remove copied indentation, then align to the cursor (like PyCharm) ----------
+function smartPaste(cm, ch) {
+  if (ch.origin !== "paste" || ch.text.length < 2) {
+    if (ch.origin === "paste") ch.update(ch.from, ch.to, ch.text.map((l) => l.replace(/\t/g, "    ")));
+    return;
+  }
+  let lines = ch.text.map((l) => l.replace(/\t/g, "    ").replace(/\s+$/, ""));
+  const ind = (l) => l.match(/^ */)[0].length;
+  const used = lines.filter((l) => l.trim());
+  const common = used.length ? Math.min(...used.map(ind)) : 0;
+  lines = lines.map((l) => l.slice(Math.min(common, ind(l))));            // dedent the block
+  const before = cm.getLine(ch.from.line).slice(0, ch.from.ch);
+  if (/^\s*$/.test(before)) {                                             // cursor is in leading space:
+    lines = lines.map((l, i) => (i === 0 || !l ? l : before + l));         // keep that indent for every line
+  }
+  ch.update(ch.from, ch.to, lines);
+}
+
 // ---------- trim ----------
 function trimToSelection() {
   if (!editor.somethingSelected()) { setStatus("select lines first"); return; }
@@ -361,6 +382,7 @@ function init() {
   const linked = codeFromLink();          // opened from a "live link"
   if (linked) { st.code = linked; st.out = ""; }
   editor.setValue(st.code);
+  editor.on("beforeChange", smartPaste);
   editor.on("change", () => { showProps(); save(); });
 
   if (st.out) renderOut(st.out); else appendOut("Press Run to see the output.", "hint");
@@ -378,11 +400,14 @@ function init() {
   setStatus("starting Python…", "busy");
   let warmTimer = null;
   editor.on("change", () => { clearTimeout(warmTimer); warmTimer = setTimeout(warm, 1500); });  // preload new imports
-  setupServiceWorker().then((ok) => {
-    liveInput = ok;
-    handler = (m) => { if (m.t === "warm" && !running) setStatus("ready", "ok"); };
-    warm();
-  });
+  // start Python straight away (doesn't wait for the service worker)
+  handler = (m) => {
+    if (running) return;
+    if (m.t === "warm") setStatus("ready", "ok");
+    else if (m.t === "fatal" || m.t === "err") { setStatus("Python failed to start", "err"); appendOut((m.s || "") + "\n", "err"); }
+  };
+  warm();
+  setupServiceWorker().then((ok) => { liveInput = ok; }).catch(() => { liveInput = false; });
 }
 
 if (window.Office && Office.onReady) Office.onReady(init);
