@@ -1,7 +1,7 @@
 // PyWidget service worker:
 //  1) relays typed input() answers to the Python worker (which waits with a synchronous request)
 //  2) caches Python files so the widget starts fast after the first time
-const CACHE = "pywidget-v9";
+const CACHE = "pywidget-v11";
 const waiting = new Map();   // input id -> function that answers the waiting request
 const early = new Map();     // answers that arrived before the request did
 

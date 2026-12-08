@@ -3,12 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PyWidget</title>
+<title>PyWidget: run Python, export code + output as a GIF</title>
+<meta name="description" content="Free for students: run Python in your browser or Excel and export code + real output as a crisp animated GIF for reports.">
+<link rel="icon" href="icon-64.png">
+<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
 <link rel="stylesheet" href="vendor/cm/codemirror.css">
 <script src="vendor/cm/codemirror.js"></script>
 <script src="vendor/cm/python.js"></script>
-<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="style.css?v=11">
 </head>
 <body>
 <div id="card">
@@ -18,7 +21,7 @@
       <span id="fname">main.py</span>
     </div>
     <div class="tools">
-      <button class="icon" id="export" title="Export animated GIF (run first)">
+      <button class="icon" id="export" title="Export GIF / PNG (Ctrl+Shift+E, run first)">
         <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
       </button>
       <button class="icon" id="trim" title="Keep only the selected lines">
@@ -47,9 +50,9 @@
     </section>
   </main>
 
-  <footer id="props"></footer>
+  <footer id="foot"><div id="props"></div><a id="about" href="about.html" target="_blank" rel="noopener" title="What is PyWidget?">About · free for students</a></footer>
 </div>
-<script src="app.js?v=10"></script>
-<script src="export.js?v=9"></script>
+<script src="app.js?v=11"></script>
+<script src="export.js?v=11"></script>
 </body>
 </html>

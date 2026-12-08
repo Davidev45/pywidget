@@ -1,22 +1,43 @@
-// PyWidget export: turns the last real run into an animated GIF (+ static PNG + live link).
+// PyWidget export: turns the last real run into an animated GIF, a static PNG and a live link.
 // Frame 1 is the finished result, so PDFs/printouts (which freeze GIFs on frame 1) still show code + output.
 
 const EX = {
-  S: 2,                 // render at 2x so it stays sharp in Word
   PAD: 14, HEAD: 46, FOOT: 14,
   LH: 19, FONT: 13,
-  MAX_BODY: 620,        // max logical height of the panes
-  colors: {
-    bg: "#0b0d12", card: "#12151c", panel: "#171b24", panel2: "#1d2230", line: "rgba(255,255,255,0.08)",
-    text: "#e6e9f0", muted: "#8a93a6", faint: "#5b6375", accent: "#7c8cff", accent2: "#5ee0c1",
-    err: "#ff6b7d", ok: "#4ade80", busy: "#fbbf24",
-    keyword: "#c792ff", def: "#7cc4ff", builtin: "#5ee0c1", string: "#b7e07a", number: "#ffb86b",
-    comment: "#5b6375", "variable-2": "#ffcf7a", operator: "#8fd8ff", property: "#9fb4ff", meta: "#ff9fd0",
-    bracket: "#9aa3b5", punctuation: "#9aa3b5"
+  MAX_BODY: 620,                   // max logical height of the panes
+  gifScales: { small: 1, standard: 1.5, sharp: 2 },
+  pngScales: { standard: 2, print: 3, max: 4 },
+  speeds: { normal: 1, fast: 0.55 },
+  themes: {
+    dark: {
+      bg: "#0b0d12", card: "#12151c", cardLine: "rgba(255,255,255,0.12)", panel: "#171b24", panelT: "rgba(23,27,36,0)",
+      panel2: "#1d2230", line: "rgba(255,255,255,0.08)", pill: "rgba(255,255,255,0.04)", onAccent: "#0b0d12",
+      text: "#e6e9f0", muted: "#8a93a6", faint: "#5b6375", accent: "#7c8cff", accent2: "#5ee0c1",
+      err: "#ff6b7d", ok: "#4ade80", busy: "#fbbf24", ring: "#ffffff",
+      keyword: "#c792ff", def: "#7cc4ff", builtin: "#5ee0c1", string: "#b7e07a", number: "#ffb86b",
+      comment: "#5b6375", "variable-2": "#ffcf7a", operator: "#8fd8ff", property: "#9fb4ff", meta: "#ff9fd0",
+      bracket: "#9aa3b5", punctuation: "#9aa3b5"
+    },
+    light: {
+      bg: "#ffffff", card: "#ffffff", cardLine: "rgba(15,23,42,0.14)", panel: "#f6f8fb", panelT: "rgba(246,248,251,0)",
+      panel2: "#eef2f8", line: "rgba(15,23,42,0.10)", pill: "rgba(15,23,42,0.04)", onAccent: "#ffffff",
+      text: "#1f2430", muted: "#5c667a", faint: "#9aa3b5", accent: "#4f5ee8", accent2: "#0f9f86",
+      err: "#d6334a", ok: "#16a34a", busy: "#d97706", ring: "#1f2430",
+      keyword: "#7c3aed", def: "#2563eb", builtin: "#0f8f7a", string: "#3f8f1f", number: "#c2410c",
+      comment: "#8a93a6", "variable-2": "#b45309", operator: "#0369a1", property: "#4f5ee8", meta: "#be185d",
+      bracket: "#6b7280", punctuation: "#6b7280"
+    }
   }
 };
 const MONO = '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace';
 const UI = '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif';
+
+// remembered export settings
+const exOpts = (() => {
+  const d = { gif: "sharp", png: "print", theme: "dark", speed: "normal" };
+  try { return { ...d, ...(JSON.parse(localStorage.getItem("pywidget-export") || "{}")) }; } catch (e) { return d; }
+})();
+function saveExOpts() { try { localStorage.setItem("pywidget-export", JSON.stringify(exOpts)); } catch (e) { /* ignore */ } }
 
 function rr(ctx, x, y, w, h, r) {
   ctx.beginPath();
@@ -33,25 +54,22 @@ function loadImg(src) {
 }
 
 // code -> lines of coloured tokens (uses the editor's own highlighting)
-function codeLines() {
+function codeLines(K) {
   const lines = [];
-  const n = editor.lineCount();
-  for (let i = 0; i < n; i++) {
-    const toks = editor.getLineTokens(i).map((t) => {
+  for (let i = 0; i < editor.lineCount(); i++) {
+    lines.push(editor.getLineTokens(i).map((t) => {
       const type = (t.type || "").split(" ")[0];
-      return { s: t.string, c: EX.colors[type] || EX.colors.text };
-    });
-    lines.push(toks);
+      return { s: t.string, c: K[type] || K.text };
+    }));
   }
   while (lines.length && lines[lines.length - 1].every((t) => !t.s.trim())) lines.pop();
   return lines;
 }
 
 // recorded output -> wrapped lines of coloured segments, images as blocks
-async function outputItems(rec, cols, paneW) {
+async function outputItems(rec, cols, paneW, K) {
   const items = [];
-  let cur = [];
-  let len = 0;
+  let cur = [], len = 0;
   const push = () => { items.push({ segs: cur }); cur = []; len = 0; };
   for (const r of rec) {
     if (r.img) {
@@ -63,14 +81,13 @@ async function outputItems(rec, cols, paneW) {
       }
       continue;
     }
-    const color = r.cls === "err" ? EX.colors.err : r.cls === "meta" ? EX.colors.accent2 : EX.colors.text;
+    const color = r.cls === "err" ? K.err : r.cls === "meta" ? K.accent2 : K.text;
     for (const ch of r.s.split(/(\n)/)) {
       if (ch === "\n") { push(); continue; }
       let rest = ch;
       while (rest.length) {
-        const room = cols - len;
-        if (room <= 0) { push(); continue; }
-        const part = rest.slice(0, room);
+        if (cols - len <= 0) { push(); continue; }
+        const part = rest.slice(0, cols - len);
         cur.push({ s: part, c: color });
         len += part.length;
         rest = rest.slice(part.length);
@@ -82,51 +99,48 @@ async function outputItems(rec, cols, paneW) {
   return items;
 }
 
-function itemH(it) { return it.img ? it.h + 8 : EX.LH; }
+const itemH = (it) => (it.img ? it.h + 8 : EX.LH);
 
-async function buildScene() {
+async function buildScene(theme) {
+  const K = EX.themes[theme];
   const c = document.createElement("canvas").getContext("2d");
   c.font = `${EX.FONT}px ${MONO}`;
   const cw = c.measureText("M").width;
   // size the image to the content: wide enough for the longest code and output lines (within limits)
-  const code0 = codeLines();
-  const codeMax = Math.max(20, ...code0.map((l) => l.reduce((a, t) => a + t.s.length, 0)));
+  const code = codeLines(K);
+  const codeMax = Math.max(20, ...code.map((l) => l.reduce((a, t) => a + t.s.length, 0)));
   const outMax = Math.max(20, ...lastRun.rec.filter((r) => r.s).map((r) => r.s).join("").split("\n").map((l) => l.length));
   const hasImg = lastRun.rec.some((r) => r.img);
-  const needCode = 58 + codeMax * cw, needOut = Math.max(30 + outMax * cw, hasImg ? 400 : 0);
+  const needCode = 82 + codeMax * cw, needOut = Math.max(30 + outMax * cw, hasImg ? 400 : 0);
   const W = Math.round(Math.min(1320, Math.max(760, EX.PAD * 2 + 12 + needCode + needOut)));
   const innerW = W - EX.PAD * 2 - 12;
   let codeW = Math.round(innerW * needCode / (needCode + needOut));
-  codeW = Math.min(Math.max(codeW, innerW * 0.35), innerW * 0.65);
+  codeW = Math.min(Math.max(codeW, innerW * 0.35), innerW * 0.75);
   const outW = innerW - codeW;
-  const outCols = Math.max(10, Math.floor((outW - 24) / cw));
-  const code = codeLines();
-  const out = await outputItems(lastRun.rec, outCols, outW - 24);
-
+  const out = await outputItems(lastRun.rec, Math.max(10, Math.floor((outW - 24) / cw)), outW - 24, K);
   const codeH = code.length * EX.LH + 24;
   const outH = 34 + out.reduce((a, it) => a + itemH(it), 0) + 20;
   const body = Math.min(EX.MAX_BODY, Math.max(160, codeH, outH));
-  const H = EX.HEAD + body + EX.FOOT + EX.PAD;
-  return { W, cw, codeW, outW, code, out, body, H };
+  return { K, W, cw, codeW, outW, code, out, body, H: EX.HEAD + body + EX.FOOT + EX.PAD };
 }
 
 // draw one frame: codeN = code lines shown, outN = output items shown, phase = "type" | "run" | "done"
-function drawFrame(ctx, sc, codeN, outN, phase) {
-  const { S, PAD, HEAD, LH, FONT, colors: K } = EX;
-  const W = sc.W;
+function drawFrame(ctx, sc, S, codeN, outN, phase) {
+  const { PAD, HEAD, LH, FONT } = EX;
+  const K = sc.K, W = sc.W;
   ctx.setTransform(S, 0, 0, S, 0, 0);
+  ctx.textBaseline = "middle";
   ctx.fillStyle = K.bg;
   ctx.fillRect(0, 0, W, sc.H);
-  // card
   rr(ctx, 4, 4, W - 8, sc.H - 8, 16);
   ctx.fillStyle = K.card; ctx.fill();
-  ctx.strokeStyle = "rgba(255,255,255,0.12)"; ctx.lineWidth = 1; ctx.stroke();
+  ctx.strokeStyle = K.cardLine; ctx.lineWidth = 1; ctx.stroke();
 
   // header: badge + file name
   const g = ctx.createLinearGradient(PAD, 0, PAD + 26, 0);
   g.addColorStop(0, K.accent2); g.addColorStop(1, K.accent);
   rr(ctx, PAD + 2, 14, 26, 18, 6); ctx.fillStyle = g; ctx.fill();
-  ctx.fillStyle = K.bg; ctx.font = `700 10px ${UI}`; ctx.textBaseline = "middle";
+  ctx.fillStyle = K.onAccent; ctx.font = `700 10px ${UI}`;
   ctx.fillText("PY", PAD + 8, 23.5);
   ctx.fillStyle = K.muted; ctx.font = `12px ${MONO}`;
   ctx.fillText("main.py", PAD + 38, 23.5);
@@ -137,21 +151,19 @@ function drawFrame(ctx, sc, codeN, outN, phase) {
   ctx.font = `11.5px ${UI}`;
   const pw = ctx.measureText(label).width + 30;
   const bx = W - PAD - 70, px = bx - 8 - pw;
-  rr(ctx, px, 12, pw, 22, 11); ctx.fillStyle = "rgba(255,255,255,0.04)"; ctx.fill();
-  ctx.strokeStyle = K.line; ctx.stroke();
+  rr(ctx, px, 12, pw, 22, 11); ctx.fillStyle = K.pill; ctx.fill(); ctx.strokeStyle = K.line; ctx.stroke();
   ctx.beginPath(); ctx.arc(px + 12, 23, 3.5, 0, 7); ctx.fillStyle = dot; ctx.fill();
   ctx.fillStyle = phase === "done" ? K.text : K.muted; ctx.fillText(label, px + 21, 23.5);
   const rg = ctx.createLinearGradient(bx, 0, bx + 70, 0);
   rg.addColorStop(0, K.accent2); rg.addColorStop(1, K.accent);
   rr(ctx, bx, 9, 70, 28, 14); ctx.fillStyle = rg; ctx.fill();
-  if (phase === "run") { ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
-  ctx.fillStyle = K.bg;
+  if (phase === "run") { ctx.strokeStyle = K.ring; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1; }
+  ctx.fillStyle = K.onAccent;
   ctx.beginPath(); ctx.moveTo(bx + 16, 17); ctx.lineTo(bx + 16, 29); ctx.lineTo(bx + 26, 23); ctx.closePath(); ctx.fill();
   ctx.font = `600 13px ${UI}`; ctx.fillText("Run", bx + 32, 23.5);
 
   // code pane
-  const top = HEAD;
-  const cx = PAD;
+  const top = HEAD, cx = PAD;
   rr(ctx, cx, top, sc.codeW, sc.body, 12); ctx.fillStyle = K.panel; ctx.fill(); ctx.strokeStyle = K.line; ctx.stroke();
   ctx.save(); rr(ctx, cx, top, sc.codeW, sc.body, 12); ctx.clip();
   ctx.font = `${FONT}px ${MONO}`;
@@ -165,12 +177,12 @@ function drawFrame(ctx, sc, codeN, outN, phase) {
     for (const t of sc.code[i]) { ctx.fillStyle = t.c; ctx.fillText(t.s, x, y); x += t.s.length * sc.cw; }
   }
   const fade = ctx.createLinearGradient(cx + sc.codeW - 28, 0, cx + sc.codeW, 0);
-  fade.addColorStop(0, "rgba(23,27,36,0)"); fade.addColorStop(1, K.panel);
+  fade.addColorStop(0, K.panelT); fade.addColorStop(1, K.panel);
   ctx.fillStyle = fade; ctx.fillRect(cx + sc.codeW - 28, top, 28, sc.body);
   if (sc.code.length > maxCode && shown >= maxCode) {
     ctx.fillStyle = K.faint; ctx.fillText(`… ${sc.code.length - maxCode + 1} more lines`, cx + 42, top + 12 + (maxCode - 1) * LH + LH / 2);
   }
-  if (phase === "type" && shown < sc.code.length) {              // blinking-style cursor
+  if (phase === "type" && shown < sc.code.length) {
     const y = top + 12 + Math.min(shown, maxCode - 1) * LH;
     ctx.fillStyle = K.accent; ctx.fillRect(cx + 42, y + 3, 2, LH - 6);
   }
@@ -190,8 +202,7 @@ function drawFrame(ctx, sc, codeN, outN, phase) {
     ctx.fillStyle = K.faint; ctx.font = `12px ${UI}`;
     ctx.fillText("Press Run to see the output.", ox + 12, top + 50);
   }
-  // show the newest output if it doesn't fit (like a scrolled terminal)
-  const avail = sc.body - 33 - 20;
+  const avail = sc.body - 53;                      // newest output wins if it doesn't fit (like a terminal)
   let total = 0, start = items.length;
   while (start > 0 && total + itemH(items[start - 1]) <= avail) { total += itemH(items[start - 1]); start--; }
   let y = top + 44;
@@ -200,6 +211,7 @@ function drawFrame(ctx, sc, codeN, outN, phase) {
     if (it.img) {
       rr(ctx, ox + 12, y, it.w, it.h, 8); ctx.fillStyle = "#fff"; ctx.fill();
       ctx.save(); rr(ctx, ox + 12, y, it.w, it.h, 8); ctx.clip(); ctx.drawImage(it.img, ox + 12, y, it.w, it.h); ctx.restore();
+      ctx.strokeStyle = K.line; rr(ctx, ox + 12, y, it.w, it.h, 8); ctx.stroke();
       y += it.h + 8;
       continue;
     }
@@ -211,55 +223,59 @@ function drawFrame(ctx, sc, codeN, outN, phase) {
 }
 
 // timeline: final first (for PDF), then type code, press run, reveal output, hold
-function timeline(sc) {
-  const f = [];
+function timeline(sc, speed) {
+  const f = [], k = EX.speeds[speed] || 1;
   const nc = sc.code.length, no = sc.out.length;
+  const steps = speed === "fast" ? 12 : 22;
   f.push([nc, no, "done", 1600]);
-  f.push([0, 0, "type", 350]);
-  const cs = Math.max(1, Math.ceil(nc / 22));
+  f.push([0, 0, "type", 350 * k]);
+  const cs = Math.max(1, Math.ceil(nc / steps));
   for (let i = cs; i < nc; i += cs) f.push([i, 0, "type", 110]);
-  f.push([nc, 0, "type", 500]);
-  f.push([nc, 0, "run", 450]);
-  const os = Math.max(1, Math.ceil(no / 22));
+  f.push([nc, 0, "type", 500 * k]);
+  f.push([nc, 0, "run", 450 * k]);
+  const os = Math.max(1, Math.ceil(no / steps));
   for (let i = os; i < no; i += os) f.push([nc, i, "run", 110]);
   f.push([nc, no, "done", 3200]);
-  return f;
+  return f.map((x) => [x[0], x[1], x[2], Math.round(x[3])]);
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-async function exportGif() {
-  if (!lastRun || lastRun.code !== st.code) { setStatus("press Run first", "err"); return; }
-  setStatus("exporting 0%", "busy");
-  await document.fonts.ready;
-  let lib;
-  try { lib = await import("./vendor/gifenc.esm.js"); }
-  catch (e) { lib = await import("./gifenc.esm.js"); }      // also accept it in the main folder
-  const { GIFEncoder, quantize, applyPalette } = lib;
-  const sc = await buildScene();
-  const w = sc.W * EX.S, h = Math.round(sc.H * EX.S);
+async function gifLib() {
+  try { return await import("./vendor/gifenc.esm.js"); }
+  catch (e) { return import("./gifenc.esm.js"); }            // also accept it in the main folder
+}
+
+// static PNG of the finished result
+async function renderPng(sc, scale) {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(sc.W * scale); canvas.height = Math.round(sc.H * scale);
+  drawFrame(canvas.getContext("2d"), sc, scale, sc.code.length, sc.out.length, "done");
+  return new Promise((ok) => canvas.toBlob((b) => ok({ blob: b, w: canvas.width, h: canvas.height }), "image/png"));
+}
+
+// animated GIF: one shared palette, so every frame matches and encoding stays fast
+async function renderGif(sc, scale, speed, onProgress) {
+  const { GIFEncoder, quantize, applyPalette } = await gifLib();
+  const w = Math.round(sc.W * scale), h = Math.round(sc.H * scale);
   const canvas = document.createElement("canvas");
   canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
-
-  const frames = timeline(sc);
-  drawFrame(ctx, sc, frames[0][0], frames[0][1], frames[0][2]);
-  const pngUrl = canvas.toDataURL("image/png");
-  const palette = quantize(ctx.getImageData(0, 0, w, h).data, 256);
-
+  const frames = timeline(sc, speed);
+  drawFrame(ctx, sc, scale, frames[0][0], frames[0][1], frames[0][2]);
+  const palette = quantize(ctx.getImageData(0, 0, w, h).data, 256, { format: "rgb565" });
   const gif = GIFEncoder();
   for (let i = 0; i < frames.length; i++) {
     const [cn, on, ph, delay] = frames[i];
-    drawFrame(ctx, sc, cn, on, ph);
-    const idx = applyPalette(ctx.getImageData(0, 0, w, h).data, palette);
+    drawFrame(ctx, sc, scale, cn, on, ph);
+    const idx = applyPalette(ctx.getImageData(0, 0, w, h).data, palette, "rgb565");
     gif.writeFrame(idx, w, h, i === 0 ? { palette, delay } : { delay });
-    setStatus(`exporting ${Math.round(((i + 1) / frames.length) * 100)}%`, "busy");
+    onProgress((i + 1) / frames.length);
     await tick();
   }
   gif.finish();
-  const blob = new Blob([gif.bytes()], { type: "image/gif" });
-  showExport(URL.createObjectURL(blob), pngUrl, blob.size);
-  setStatus("GIF ready", "ok");
+  return { blob: new Blob([gif.bytes()], { type: "image/gif" }), w, h, frames: frames.length,
+           secs: frames.reduce((a, f) => a + f[3], 0) / 1000 };
 }
 
 // ---------- live link (code in the address) ----------
@@ -275,38 +291,108 @@ function codeFromLink() {
   const m = location.hash.match(/code=([A-Za-z0-9_-]+)/);
   if (!m) return null;
   try {
-    const b64 = m[1].replace(/-/g, "+").replace(/_/g, "/");
-    const bin = atob(b64);
+    const bin = atob(m[1].replace(/-/g, "+").replace(/_/g, "/"));
     return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
   } catch (e) { return null; }
 }
 
 // ---------- export panel ----------
-function showExport(gifUrl, pngUrl, size) {
+const mb = (n) => (n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
+let exUrls = [];
+let exJob = 0;
+let exGifValid = false;          // false while a GIF render is pending or was cancelled
+
+function seg(name, opts, value) {
+  return `<div class="ex-seg" data-name="${name}">` +
+    Object.entries(opts).map(([k, label]) => `<button data-v="${k}" class="${k === value ? "on" : ""}">${label}</button>`).join("") +
+    `</div>`;
+}
+
+function exportGif() {
+  if (running) return;
+  if (!lastRun || lastRun.code !== st.code) { setStatus("press Run first", "err"); return; }
   let ov = document.getElementById("exportPanel");
   if (ov) ov.remove();
   ov = document.createElement("div");
   ov.id = "exportPanel";
-  const link = codeLink();
   ov.innerHTML = `
     <div class="ex-box">
-      <div class="ex-head"><b>Export</b><span>${(size / 1048576).toFixed(1)} MB GIF</span>
+      <div class="ex-head"><b>Export</b><span id="exInfo">rendering…</span>
         <button class="icon sm" id="exClose" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
-      <div class="ex-img"><img src="${gifUrl}" alt="Animated code and output"></div>
+      <div class="ex-img"><img id="exPreview" alt="Animated code and output"><div class="ex-bar"><i id="exProg"></i></div></div>
+      <div class="ex-grid">
+        <label>Theme</label>${seg("theme", { dark: "Dark", light: "Light" }, exOpts.theme)}
+        <label>GIF quality</label>${seg("gif", { small: "Small 1×", standard: "Standard 1.5×", sharp: "Sharp 2×" }, exOpts.gif)}
+        <label>PNG quality</label>${seg("png", { standard: "Screen 2×", print: "Print 3×", max: "Max 4×" }, exOpts.png)}
+        <label>Animation</label>${seg("speed", { normal: "Normal", fast: "Fast" }, exOpts.speed)}
+      </div>
       <div class="ex-actions">
-        <a class="ex-btn main" href="${gifUrl}" download="main.gif">Download GIF</a>
-        <a class="ex-btn" href="${pngUrl}" download="main.png">Download PNG</a>
+        <a class="ex-btn main disabled" id="exGif" download="main.gif">Download GIF</a>
+        <a class="ex-btn disabled" id="exPng" download="main.png">Download PNG</a>
         <button class="ex-btn" id="exCopy">Copy live link</button>
       </div>
-      <input class="ex-link" readonly value="${link}">
-      <p class="ex-tip">Word: Insert → Pictures → main.gif. Then select it, press Ctrl+K and paste the link, so clicking it opens the code live.</p>
+      <p class="ex-tip"><b>Word:</b> Insert → Pictures → main.gif. To make it clickable, select it, press Ctrl+K and paste the live link.
+        In a PDF or printout the GIF shows its first frame: the finished code and output.</p>
     </div>`;
   document.getElementById("card").appendChild(ov);
-  ov.querySelector("#exClose").onclick = () => ov.remove();
+  exGifValid = false;
+  const close = () => { exJob++; ov.remove(); exUrls.forEach((u) => URL.revokeObjectURL(u)); exUrls = []; };
+  ov.querySelector("#exClose").onclick = close;
+  ov.addEventListener("click", (e) => { if (e.target === ov) close(); });
+  ov.querySelectorAll(".ex-seg").forEach((g) => g.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || b.classList.contains("on")) return;          // already selected: nothing to redo
+    g.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+    exOpts[g.dataset.name] = b.dataset.v;
+    saveExOpts();
+    renderExport(ov, g.dataset.name === "png" ? "png" : "all");
+  }));
   ov.querySelector("#exCopy").onclick = async () => {
-    const inp = ov.querySelector(".ex-link");
+    const link = codeLink();
     try { await navigator.clipboard.writeText(link); }
-    catch (e) { inp.select(); document.execCommand("copy"); }
-    ov.querySelector("#exCopy").textContent = "Copied ✓";
+    catch (e) {
+      const t = document.createElement("textarea"); t.value = link; document.body.appendChild(t); t.select();
+      document.execCommand("copy"); t.remove();
+    }
+    ov.querySelector("#exCopy").textContent = "Link copied ✓";
+    setTimeout(() => { const b = ov.querySelector("#exCopy"); if (b) b.textContent = "Copy live link"; }, 2000);
   };
+  renderExport(ov, "all");
+}
+
+async function renderExport(ov, what) {
+  if (what === "png" && !exGifValid) what = "all";         // a cancelled GIF render must be redone
+  const job = ++exJob;
+  const $e = (id) => ov.querySelector(id);
+  const t0 = performance.now();
+  await document.fonts.ready;
+  const sc = await buildScene(exOpts.theme);
+  if (job !== exJob) return;
+
+  const png = await renderPng(sc, EX.pngScales[exOpts.png]);
+  if (job !== exJob) return;
+  const pngUrl = URL.createObjectURL(png.blob); exUrls.push(pngUrl);
+  const pa = $e("#exPng");
+  pa.href = pngUrl; pa.classList.remove("disabled");
+  pa.textContent = `Download PNG · ${mb(png.blob.size)}`;
+  if (what === "png") return;
+
+  const ga = $e("#exGif");
+  exGifValid = false;
+  ga.classList.add("disabled"); ga.removeAttribute("href"); ga.textContent = "Rendering GIF…";
+  $e("#exPreview").src = pngUrl;
+  $e("#exInfo").textContent = "rendering…";
+  setStatus("exporting…", "busy");
+  const gif = await renderGif(sc, EX.gifScales[exOpts.gif], exOpts.speed, (p) => {
+    if (job === exJob) $e("#exProg").style.width = Math.round(p * 100) + "%";
+  });
+  if (job !== exJob) return;
+  const gifUrl = URL.createObjectURL(gif.blob); exUrls.push(gifUrl);
+  $e("#exPreview").src = gifUrl;
+  $e("#exProg").style.width = "0";
+  ga.href = gifUrl; ga.classList.remove("disabled");
+  exGifValid = true;
+  ga.textContent = `Download GIF · ${mb(gif.blob.size)}`;
+  $e("#exInfo").textContent = `${gif.w}×${gif.h} · ${gif.secs.toFixed(1)} s loop · made in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+  setStatus("GIF ready", "ok");
 }

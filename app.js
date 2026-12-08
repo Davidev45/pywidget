@@ -178,7 +178,7 @@ async function setupServiceWorker() {
   try {
     if (!("serviceWorker" in navigator)) return false;
     // never let the helper hold things up: give it 3 s, then carry on without it
-    const reg = navigator.serviceWorker.register("sw.js?v=9", { scope: "./" });
+    const reg = navigator.serviceWorker.register("sw.js?v=11", { scope: "./" });
     const ok = await Promise.race([reg.then(() => true), new Promise((r) => setTimeout(() => r(false), 3000))]);
     if (!ok) return false;
     if (!navigator.serviceWorker.controller) {
@@ -194,7 +194,7 @@ async function setupServiceWorker() {
 }
 
 function newWorker() {
-  const w = new Worker("worker.js?v=9");
+  const w = new Worker("worker.js?v=11");
   w.onmessage = (e) => { if (w === worker && handler) handler(e.data); };   // stale workers are ignored
   w.onerror = (e) => { if (w === worker && handler) handler({ t: "fatal", s: e.message || "could not start" }); };
   worker = w;
@@ -213,6 +213,9 @@ function runBtn(isRunning) {
   const b = $("run");
   b.classList.toggle("stop", isRunning);
   b.querySelector("span").textContent = isRunning ? "Stop" : "Run";
+  b.querySelector("svg").innerHTML = isRunning
+    ? '<rect x="6" y="6" width="12" height="12" rx="2"/>'
+    : '<path d="M7 4.8v14.4a1 1 0 0 0 1.5.86l11.5-7.2a1 1 0 0 0 0-1.72L8.5 3.94A1 1 0 0 0 7 4.8z"/>';
   b.title = isRunning ? "Stop the program" : "Run (Ctrl+Enter)";
 }
 
@@ -376,6 +379,7 @@ function init() {
     indentUnit: 4, tabSize: 4, indentWithTabs: false,
     extraKeys: {
       "Ctrl-Enter": run, "Cmd-Enter": run,
+      "Shift-Ctrl-E": () => exportGif(), "Shift-Cmd-E": () => exportGif(),
       Tab: (cm) => cm.replaceSelection("    ")
     }
   });
@@ -385,7 +389,7 @@ function init() {
   editor.on("beforeChange", smartPaste);
   editor.on("change", () => { showProps(); save(); });
 
-  if (st.out) renderOut(st.out); else appendOut("Press Run to see the output.", "hint");
+  if (st.out) renderOut(st.out); else appendOut("Press Run (Ctrl+Enter) to see the output.", "hint");
 
   $("run").onclick = run;
   $("trim").onclick = trimToSelection;

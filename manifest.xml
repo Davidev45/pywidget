@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xsi:type="ContentApp">
+  <Id>a46a1c23-22cb-4e08-8ab8-ffc479ab0a87</Id>
+  <Version>1.0.1.0</Version>
+  <ProviderName>Davide</ProviderName>
+  <DefaultLocale>en-GB</DefaultLocale>
+  <DisplayName DefaultValue="PyWidget"/>
+  <Description DefaultValue="Resizable Python code + output widget with a run button."/>
+  <IconUrl DefaultValue="https://davidev45.github.io/pywidget/icon-32.png"/>
+  <HighResolutionIconUrl DefaultValue="https://davidev45.github.io/pywidget/icon-64.png"/>
+  <SupportUrl DefaultValue="https://davidev45.github.io/pywidget/index.html"/>
+  <Hosts>
+    <Host Name="Workbook"/>
+  </Hosts>
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://davidev45.github.io/pywidget/index.html"/>
+    <RequestedWidth>640</RequestedWidth>
+    <RequestedHeight>420</RequestedHeight>
+  </DefaultSettings>
+  <Permissions>ReadWriteDocument</Permissions>
+  <!-- stores a picture of the widget in the file: what non-add-in viewers (e.g. Word preview) show -->
+  <AllowSnapshot>true</AllowSnapshot>
+</OfficeApp>

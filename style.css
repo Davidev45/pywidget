@@ -120,7 +120,12 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 #out .hint { color: var(--faint); font-family: var(--ui); }
 
 /* ---------- footer ---------- */
-#props { flex: none; display: flex; gap: 6px; padding: 8px 12px 10px; overflow: hidden; }
+#foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 12px 10px; min-width: 0; }
+#props { display: flex; gap: 6px; overflow: hidden; flex: 1; min-width: 0; }
+#about { flex: none; font-size: 11px; color: var(--muted); text-decoration: none; padding: 2px 10px; border-radius: 999px;
+  border: 1px solid var(--line); white-space: nowrap; transition: color .15s, border-color .15s; }
+#about:hover { color: var(--accent-2); border-color: rgba(94,224,193,.4); }
+@media (max-width: 560px) { #about { display: none; } }
 #props span { font-size: 11px; color: var(--muted); padding: 2px 8px; border-radius: 999px;
   background: rgba(255,255,255,.03); border: 1px solid var(--line); white-space: nowrap; }
 #props span.ok { color: var(--ok); border-color: rgba(74,222,128,.25); }
@@ -175,3 +180,14 @@ button { font: inherit; color: inherit; cursor: pointer; border: 0; background: 
 .ex-link { width: 100%; padding: 6px 10px; border-radius: 8px; background: var(--bg); color: var(--muted);
   border: 1px solid var(--line); font: 11.5px var(--mono); }
 .ex-tip { margin: 0; color: var(--muted); font-size: 11.5px; }
+.ex-img { position: relative; }
+.ex-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; }
+.ex-bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-2), var(--accent)); transition: width .15s; }
+.ex-grid { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
+.ex-grid label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.ex-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); justify-self: start; }
+.ex-seg button { height: 24px; padding: 0 11px; border-radius: 999px; font-size: 12px; color: var(--muted); }
+.ex-seg button:hover { color: var(--text); }
+.ex-seg button.on { color: #0b0d12; font-weight: 600; background: linear-gradient(135deg, var(--accent-2), var(--accent)); }
+.ex-btn.disabled { opacity: .5; pointer-events: none; }
+.ex-tip b { color: var(--text); font-weight: 600; }
